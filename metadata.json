@@ -1,0 +1,6 @@
+{
+  "name": "Pet Doctor",
+  "description": "Portal y aplicación veterinaria integral para búsqueda de especialistas, agenda de citas en línea, expediente clínico digital, cartilla de vacunación y gestión de clínicas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
