@@ -52,8 +52,8 @@ export function AppShell({
   const isOnline = useOnlineStatus();
   const { toasts, dismissToast } = usePetDoctor();
 
-  // Bottom bar shows up to 5 modules cleanly on mobile/tablet
-  const bottomItems = navItems.slice(0, 5);
+  // Bottom bar shows up to 6 modules cleanly on mobile/tablet
+  const bottomItems = navItems.slice(0, 6);
 
   return (
     <div className="min-h-dvh w-full bg-[#F6F9F8] flex flex-col">
@@ -215,7 +215,7 @@ export function AppShell({
                 }`}
               >
                 <Icon className="w-5 h-5" strokeWidth={active ? 2.3 : 1.75} />
-                <span className="mt-1 text-[11px] font-medium leading-none truncate max-w-full">
+                <span className={`mt-1 font-medium leading-none truncate max-w-full ${bottomItems.length >= 6 ? 'text-[10px]' : 'text-[11px]'}`}>
                   {item.shortLabel || item.label}
                 </span>
                 {typeof item.badge === 'number' && item.badge > 0 && (

@@ -47,7 +47,7 @@ export function PrescriptionModal({ record, onClose }: PrescriptionModalProps) {
         </div>
 
         {/* Printable Prescription Content */}
-        <div className="p-6 sm:p-8 space-y-6 bg-white">
+        <div className="print-modal-area p-6 sm:p-8 space-y-6 bg-white">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-5 border-b border-[#E2EBE8]">
             <div>
               <PetDoctorLogo size={34} wordmarkSize="lg" />

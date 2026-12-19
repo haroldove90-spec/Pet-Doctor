@@ -82,11 +82,27 @@
 }
 
 @media print {
+  body * {
+    visibility: hidden !important;
+  }
+  .print-modal-area,
+  .print-modal-area * {
+    visibility: visible !important;
+  }
+  .print-modal-area {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 24px !important;
+    background: #ffffff !important;
+    border: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
   .no-print {
     display: none !important;
-  }
-  .print-only {
-    display: block !important;
   }
   body {
     background: #ffffff !important;

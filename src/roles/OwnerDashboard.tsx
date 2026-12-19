@@ -57,6 +57,7 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
     updateOwnerChannels,
     markReminderRead,
     recordVetView,
+    recordVetClick,
   } = usePetDoctor();
 
   const [activeTab, setActiveTab] = useState('search');
@@ -135,10 +136,19 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
   const unreadReminders = myReminders.filter((r) => !r.read).length;
 
   const verifiedVets = useMemo(() => {
+    const today = todayISO();
     return state.vets.filter((v) => {
       if (v.verificationStatus !== 'verified') return false;
       if (onlyEmergency && !v.is24Hours) return false;
-      if (onlyToday && !v.availableToday) return false;
+      if (onlyToday) {
+        const hasTodaySlot = getAvailableTimeSlots(
+          v,
+          state.appointments,
+          today,
+          v.consultationDurationMin || 30
+        ).some((s) => s.available);
+        if (!hasTodaySlot) return false;
+      }
       if (v.rating < minRating) return false;
       if (selectedSpec !== 'all' && !v.specialties.includes(selectedSpec)) return false;
       const minSrvPrice = v.services.length > 0 ? Math.min(...v.services.map((s) => s.price)) : 0;
@@ -150,7 +160,7 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
       }
       return true;
     });
-  }, [state.vets, onlyEmergency, onlyToday, minRating, selectedSpec, maxPrice, query]);
+  }, [state.vets, state.appointments, onlyEmergency, onlyToday, minRating, selectedSpec, maxPrice, query]);
 
   const bookingSlots = useMemo(() => {
     if (!selectedVet) return [];
@@ -173,12 +183,14 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
   ];
 
   const openVetProfile = (vet: VetProfile) => {
+    const today = todayISO();
     recordVetView(vet.id);
     setSelectedVet(vet);
+    setBookingDate(today);
     setBookingServiceIdx(0);
     setBookingPetId(myPets[0]?.id || '');
     setBookingModality(vet.services[0]?.modality[0] || 'clinic');
-    const slots = getAvailableTimeSlots(vet, state.appointments, bookingDate, vet.services[0]?.durationMin || 30);
+    const slots = getAvailableTimeSlots(vet, state.appointments, today, vet.services[0]?.durationMin || 30);
     const firstFree = slots.find((s) => s.available)?.time || '';
     setBookingTime(firstFree);
     setBookingError('');
@@ -232,6 +244,7 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
       setBookingError(result.error || 'No se pudo agendar la cita.');
       return;
     }
+    recordVetClick(selectedVet.id);
     setSelectedVet(null);
     setBookingNotes('');
     setActiveTab('appointments');
@@ -1017,6 +1030,7 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
                   <span className="font-semibold">Atención de urgencias 24 horas disponible</span>
                   <a
                     href={`tel:${activeVetLive.emergencyPhone}`}
+                    onClick={() => recordVetClick(activeVetLive.id)}
                     className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold underline shrink-0"
                   >
                     <Phone className="w-3.5 h-3.5" />
@@ -1128,6 +1142,8 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
                               ? 'Horario disponible'
                               : slot.reason === 'blocked'
                               ? 'Horario bloqueado por el médico'
+                              : slot.reason === 'past'
+                              ? 'Horario pasado'
                               : 'Horario ocupado'
                           }
                           className={`px-3 py-1.5 min-h-[36px] rounded-lg border text-xs font-mono tabular-nums transition-colors ${

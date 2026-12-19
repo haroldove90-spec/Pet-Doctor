@@ -34,7 +34,7 @@ import { PrescriptionModal } from '../components/PrescriptionModal';
 import { SafeImage } from '../components/SafeImage';
 import { VideoChatModal } from '../components/VideoChatModal';
 import { usePetDoctor } from '../store/PetDoctorContext';
-import type { Appointment, Invoice, MedicalRecord, PrescriptionItem, WeeklySchedule } from '../types';
+import type { Appointment, AppointmentStatus, Invoice, MedicalRecord, Modality, PrescriptionItem, WeeklySchedule } from '../types';
 
 interface VetDashboardProps {
   onLogout: () => void;
@@ -75,6 +75,7 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
 
   // Clinical consultation modal
   const [consultingApt, setConsultingApt] = useState<Appointment | null>(null);
+  const [consultingPrevStatus, setConsultingPrevStatus] = useState<AppointmentStatus | null>(null);
   const [recWeight, setRecWeight] = useState('');
   const [recTemp, setRecTemp] = useState('38.5');
   const [recSymptoms, setRecSymptoms] = useState('');
@@ -120,6 +121,8 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
   const [srvName, setSrvName] = useState('');
   const [srvPrice, setSrvPrice] = useState('600');
   const [srvDuration, setSrvDuration] = useState('30');
+  const [srvModalities, setSrvModalities] = useState<Modality[]>(['clinic', 'video']);
+  const [srvError, setSrvError] = useState('');
   const [editingSrvId, setEditingSrvId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -186,6 +189,7 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
 
   const startConsultation = (apt: Appointment) => {
     const pet = state.pets.find((p) => p.id === apt.petId);
+    setConsultingPrevStatus(apt.status);
     setConsultingApt(apt);
     setRecWeight(String(pet?.weightKg || 10));
     setRecTemp('38.5');
@@ -197,6 +201,14 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
     setRecVaccineNext('');
     setMedList([{ medication: '', dose: '', frequency: '', duration: '' }]);
     updateAppointmentStatus(apt.id, 'in_progress');
+  };
+
+  const closeConsultationModal = () => {
+    if (consultingApt && consultingPrevStatus && consultingPrevStatus !== 'in_progress') {
+      updateAppointmentStatus(consultingApt.id, consultingPrevStatus);
+    }
+    setConsultingApt(null);
+    setConsultingPrevStatus(null);
   };
 
   const handleSaveConsultation = (e: React.FormEvent) => {
@@ -240,11 +252,15 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
     // Uses the exact saved folio ID instead of a fake temporary ID
     setOpenPrescription(savedRecord);
     setConsultingApt(null);
+    setConsultingPrevStatus(null);
   };
 
   const handleSaveFullProfile = (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentVet) return;
+    const dayNames = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+    const todayName = dayNames[new Date().getDay()];
+    const todayEntry = scheduleDraft.find((d) => d.day === todayName);
     updateVetProfile(currentVet.id, {
       bio: bioDraft.trim(),
       clinicName: clinicNameDraft.trim() || currentVet.clinicName,
@@ -254,6 +270,7 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
       emergencyPhone: phoneDraft.trim(),
       whatsapp: phoneDraft.trim(),
       is24Hours: is24HDraft,
+      availableToday: todayEntry ? todayEntry.active : currentVet.availableToday,
       consultationDurationMin: Math.max(15, Math.min(90, Number(durationDraft) || 30)),
       specialties: specsDraft,
       paymentMethods: paymentsDraft,
@@ -274,6 +291,11 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
   const handleSaveService = (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentVet || !srvName.trim()) return;
+    if (srvModalities.length === 0) {
+      setSrvError('Selecciona al menos una modalidad de atención.');
+      return;
+    }
+    setSrvError('');
     if (editingSrvId) {
       updateVetProfile(currentVet.id, {
         services: currentVet.services.map((s) =>
@@ -283,6 +305,7 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
                 name: srvName.trim(),
                 price: Math.max(0, Number(srvPrice) || 500),
                 durationMin: Math.max(15, Number(srvDuration) || 30),
+                modality: srvModalities,
               }
             : s
         ),
@@ -297,7 +320,7 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
             name: srvName.trim(),
             price: Math.max(0, Number(srvPrice) || 500),
             durationMin: Math.max(15, Number(srvDuration) || 30),
-            modality: ['clinic', 'video'],
+            modality: srvModalities,
           },
         ],
       });
@@ -305,6 +328,7 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
     setSrvName('');
     setSrvPrice('600');
     setSrvDuration('30');
+    setSrvModalities(['clinic', 'video']);
   };
 
   const handleRegisterNewVet = (e: React.FormEvent) => {
@@ -1065,6 +1089,8 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
                         setSrvName(srv.name);
                         setSrvPrice(String(srv.price));
                         setSrvDuration(String(srv.durationMin));
+                        setSrvModalities(srv.modality.length > 0 ? srv.modality : ['clinic']);
+                        setSrvError('');
                       }}
                       className="text-[#52676F] hover:text-[#00796B] cursor-pointer"
                       aria-label="Editar servicio"
@@ -1087,14 +1113,54 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
                 </div>
               ))}
             </div>
-            <form onSubmit={handleSaveService} className="grid grid-cols-1 sm:grid-cols-12 gap-2 pt-2">
-              <input value={srvName} onChange={(e) => setSrvName(e.target.value)} placeholder="Nombre del servicio" className="sm:col-span-5 min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm" />
-              <input type="number" value={srvPrice} onChange={(e) => setSrvPrice(e.target.value)} placeholder="Precio" className="sm:col-span-2 min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
-              <input type="number" value={srvDuration} onChange={(e) => setSrvDuration(e.target.value)} placeholder="Min" className="sm:col-span-2 min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
-              <button type="submit" className="sm:col-span-3 inline-flex items-center justify-center gap-1 min-h-[40px] rounded-xl bg-[#102026] text-white text-xs sm:text-sm font-semibold cursor-pointer">
-                <Plus className="w-4 h-4" />
-                {editingSrvId ? 'Actualizar' : 'Agregar'}
-              </button>
+            <form onSubmit={handleSaveService} className="space-y-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input value={srvName} onChange={(e) => setSrvName(e.target.value)} placeholder="Nombre del servicio" className="sm:col-span-5 min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm" />
+                <input type="number" value={srvPrice} onChange={(e) => setSrvPrice(e.target.value)} placeholder="Precio" className="sm:col-span-2 min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
+                <input type="number" value={srvDuration} onChange={(e) => setSrvDuration(e.target.value)} placeholder="Min" className="sm:col-span-2 min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
+                <div className="sm:col-span-3 flex gap-1.5">
+                  <button type="submit" className="flex-1 inline-flex items-center justify-center gap-1 min-h-[40px] rounded-xl bg-[#102026] text-white text-xs sm:text-sm font-semibold cursor-pointer">
+                    <Plus className="w-4 h-4" />
+                    {editingSrvId ? 'Actualizar' : 'Agregar'}
+                  </button>
+                  {editingSrvId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingSrvId(null);
+                        setSrvName('');
+                        setSrvPrice('600');
+                        setSrvDuration('30');
+                        setSrvModalities(['clinic', 'video']);
+                        setSrvError('');
+                      }}
+                      className="px-2.5 min-h-[40px] rounded-xl border border-[#DCE7E3] text-xs text-[#52676F] cursor-pointer"
+                      aria-label="Cancelar edición"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-4 text-xs text-[#3B5158]">
+                <span className="font-medium text-[#52676F]">Modalidades:</span>
+                {(['clinic', 'video', 'home'] as const).map((mod) => (
+                  <label key={mod} className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={srvModalities.includes(mod)}
+                      onChange={(e) =>
+                        setSrvModalities((prev) =>
+                          e.target.checked ? [...prev, mod] : prev.filter((m) => m !== mod)
+                        )
+                      }
+                      className="accent-[#00796B]"
+                    />
+                    <span>{MODALITY_LABELS[mod]}</span>
+                  </label>
+                ))}
+              </div>
+              {srvError && <p className="text-xs text-[#DC2626]">{srvError}</p>}
             </form>
           </div>
         </div>
@@ -1291,7 +1357,7 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
               Reagendar — {rescheduleApt.petName}
             </h3>
             {resError && <p className="text-xs text-[#DC2626]">{resError}</p>}
-            <input type="date" value={resDate} onChange={(e) => { setResDate(e.target.value); setResTime(''); }} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
+            <input type="date" min={todayISO()} value={resDate} onChange={(e) => { setResDate(e.target.value); setResTime(''); }} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
             <div className="flex flex-wrap gap-2">
               {rescheduleSlots.length === 0 ? (
                 <p className="text-xs text-[#B45309]">Sin horario laboral para esta fecha.</p>
@@ -1301,6 +1367,15 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
                     key={slot.time}
                     type="button"
                     disabled={!slot.available}
+                    title={
+                      slot.available
+                        ? 'Horario disponible'
+                        : slot.reason === 'blocked'
+                        ? 'Horario bloqueado'
+                        : slot.reason === 'past'
+                        ? 'Horario pasado'
+                        : 'Horario ocupado'
+                    }
                     onClick={() => setResTime(slot.time)}
                     className={`px-3 py-1.5 rounded-lg border text-xs font-mono tabular-nums ${
                       !slot.available ? 'bg-[#EDF2F0] text-[#94A8A2] line-through cursor-not-allowed' : resTime === slot.time ? 'bg-[#00796B] text-white border-[#00796B] cursor-pointer' : 'bg-white border-[#DCE7E3] cursor-pointer'
@@ -1336,7 +1411,7 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
                 <button type="button" onClick={() => setOpenInvoice(null)} className="text-[#52676F] cursor-pointer"><X className="w-5 h-5" /></button>
               </div>
             </div>
-            <div className="p-6 space-y-4">
+            <div className="print-modal-area p-6 space-y-4">
               <PetDoctorLogo size={28} wordmarkSize="md" />
               <div className="text-xs text-[#52676F] space-y-1 border-t border-[#EEF3F1] pt-3">
                 <p><strong className="text-[#102026]">Folio:</strong> <span className="font-mono">{openInvoice.id.toUpperCase()}</span></p>
@@ -1358,7 +1433,7 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
       {consultingApt && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#102026]/50 backdrop-blur-xs p-3 sm:p-5 overflow-y-auto"
-          onClick={() => setConsultingApt(null)}
+          onClick={closeConsultationModal}
         >
           <form
             onSubmit={handleSaveConsultation}
@@ -1372,7 +1447,7 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
                 </h3>
                 <p className="text-xs text-[#52676F]">Dueño: {consultingApt.ownerName}</p>
               </div>
-              <button type="button" onClick={() => setConsultingApt(null)} className="text-[#52676F] cursor-pointer">
+              <button type="button" onClick={closeConsultationModal} className="text-[#52676F] cursor-pointer" aria-label="Cerrar">
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1441,12 +1516,21 @@ export function VetDashboard({ onLogout }: VetDashboardProps) {
               <input value={recNotes} onChange={(e) => setRecNotes(e.target.value)} className="w-full min-h-[38px] px-3 rounded-xl border border-[#DCE7E3] text-sm" />
             </div>
 
-            <button
-              type="submit"
-              className="w-full min-h-[44px] rounded-xl bg-[#00796B] text-white text-sm font-semibold hover:bg-[#006357] cursor-pointer"
-            >
-              Guardar expediente y generar receta PDF
-            </button>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={closeConsultationModal}
+                className="px-4 min-h-[44px] rounded-xl border border-[#DCE7E3] text-sm font-medium text-[#52676F] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="flex-1 min-h-[44px] rounded-xl bg-[#00796B] text-white text-sm font-semibold hover:bg-[#006357] cursor-pointer"
+              >
+                Guardar expediente y generar receta PDF
+              </button>
+            </div>
           </form>
         </div>
       )}

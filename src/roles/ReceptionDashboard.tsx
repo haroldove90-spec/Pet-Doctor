@@ -97,8 +97,14 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
 
   const waitingCount = clinicAppointments.filter((a) => a.status === 'checked_in').length;
   const pendingCheckIn = clinicAppointments.filter((a) => {
+    if (a.status === 'cancelled') return false;
     if (checkInOnlySelectedDate && filterDate && a.date !== filterDate) return false;
-    return a.status === 'confirmed' || a.status === 'pending' || a.status === 'checked_in';
+    return (
+      a.status === 'confirmed' ||
+      a.status === 'pending' ||
+      a.status === 'checked_in' ||
+      a.paymentStatus === 'pending'
+    );
   });
 
   const selectedManualVet = clinicVets.find((v) => v.id === vetId) || clinicVets[0] || null;
@@ -128,6 +134,12 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
 
   const handleLinkExistingPet = (petId: string) => {
     setLinkedPetId(petId);
+    if (!petId) {
+      setPetName('');
+      setOwnerName('');
+      setOwnerPhone('');
+      return;
+    }
     const pet = state.pets.find((p) => p.id === petId);
     if (pet) {
       setPetName(pet.name);
@@ -571,7 +583,7 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
 
               <div>
                 <label className="block text-xs font-medium text-[#52676F] mb-1">Fecha</label>
-                <input type="date" value={date} onChange={(e) => { setDate(e.target.value); setTime(''); }} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
+                <input type="date" min={todayISO()} value={date} onChange={(e) => { setDate(e.target.value); setTime(''); }} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#52676F] mb-1">Modalidad</label>
@@ -596,6 +608,15 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
                       key={slot.time}
                       type="button"
                       disabled={!slot.available}
+                      title={
+                        slot.available
+                          ? 'Horario disponible'
+                          : slot.reason === 'blocked'
+                          ? 'Horario bloqueado'
+                          : slot.reason === 'past'
+                          ? 'Horario pasado'
+                          : 'Horario ocupado'
+                      }
                       onClick={() => {
                         setTime(slot.time);
                         setFormError('');
@@ -699,7 +720,7 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
                         {apt.reminderSent ? 'Reenviar aviso' : 'Enviar recordatorio'}
                       </button>
 
-                      {apt.status !== 'checked_in' && (
+                      {(apt.status === 'pending' || apt.status === 'confirmed') && (
                         <button
                           type="button"
                           onClick={() => updateAppointmentStatus(apt.id, 'checked_in')}
@@ -763,7 +784,7 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
               Reagendar — {rescheduleApt.petName}
             </h3>
             {resError && <p className="text-xs text-[#DC2626]">{resError}</p>}
-            <input type="date" value={resDate} onChange={(e) => { setResDate(e.target.value); setResTime(''); }} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
+            <input type="date" min={todayISO()} value={resDate} onChange={(e) => { setResDate(e.target.value); setResTime(''); }} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
             <div className="flex flex-wrap gap-2">
               {rescheduleSlots.length === 0 ? (
                 <p className="text-xs text-[#B45309]">Sin horario laboral en esta fecha.</p>
@@ -773,6 +794,15 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
                     key={slot.time}
                     type="button"
                     disabled={!slot.available}
+                    title={
+                      slot.available
+                        ? 'Horario disponible'
+                        : slot.reason === 'blocked'
+                        ? 'Horario bloqueado'
+                        : slot.reason === 'past'
+                        ? 'Horario pasado'
+                        : 'Horario ocupado'
+                    }
                     onClick={() => setResTime(slot.time)}
                     className={`px-3 py-1.5 rounded-lg border text-xs font-mono tabular-nums ${
                       !slot.available ? 'bg-[#EDF2F0] text-[#94A8A2] line-through cursor-not-allowed' : resTime === slot.time ? 'bg-[#00796B] text-white border-[#00796B] cursor-pointer' : 'bg-white border-[#DCE7E3] cursor-pointer'

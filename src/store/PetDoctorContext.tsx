@@ -4,6 +4,8 @@ import { createEmptyState, createSeedState } from '../data/seedData';
 import {
   clearSupabaseRecordsIfConfigured,
   deleteSupabaseRecord,
+  fetchSupabaseTable,
+  isSupabaseConfigured,
   upsertSupabaseRecord,
   type SupabaseClearResult,
 } from '../lib/supabaseAdapter';
@@ -76,6 +78,7 @@ interface PetDoctorContextValue {
   replyToReview: (reviewId: string, reply: string) => void;
   changeVetPlan: (vetId: string, planId: PlanId) => void;
   recordVetView: (vetId: string) => void;
+  recordVetClick: (vetId: string) => void;
 
   // Appointments & End-to-End flow
   createAppointment: (apt: Omit<Appointment, 'id' | 'createdAt'>) => { ok: boolean; error?: string; appointment?: Appointment };
@@ -150,6 +153,52 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
     }
   }, [state]);
 
+  // Optional initial hydration from Supabase when configured
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    let active = true;
+    (async () => {
+      const [vets, pets, appointments, medicalRecords, reviews, specialties, plans, invoices, messages, reminders, owners] =
+        await Promise.all([
+          fetchSupabaseTable<VetProfile>('vets'),
+          fetchSupabaseTable<Pet>('pets'),
+          fetchSupabaseTable<Appointment>('appointments'),
+          fetchSupabaseTable<MedicalRecord>('medical_records'),
+          fetchSupabaseTable<Review>('reviews'),
+          fetchSupabaseTable<Specialty>('specialties'),
+          fetchSupabaseTable<SubscriptionPlan>('plans'),
+          fetchSupabaseTable<Invoice>('invoices'),
+          fetchSupabaseTable<ChatMessage>('chat_messages'),
+          fetchSupabaseTable<PetDoctorState['reminders'][number]>('reminders'),
+          fetchSupabaseTable<OwnerProfile>('owners'),
+        ]);
+      if (!active) return;
+      const hasAnyCloudData = [vets, pets, appointments, specialties, plans].some(
+        (arr) => Array.isArray(arr) && arr.length > 0
+      );
+      if (!hasAnyCloudData) return;
+      setState((prev) =>
+        hydrateVaccineStatuses({
+          ...prev,
+          vets: vets ?? prev.vets,
+          pets: pets ?? prev.pets,
+          appointments: appointments ?? prev.appointments,
+          medicalRecords: medicalRecords ?? prev.medicalRecords,
+          reviews: reviews ?? prev.reviews,
+          specialties: specialties ?? prev.specialties,
+          plans: plans ?? prev.plans,
+          invoices: invoices ?? prev.invoices,
+          messages: messages ?? prev.messages,
+          reminders: reminders ?? prev.reminders,
+          owners: owners ?? prev.owners,
+        })
+      );
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const notify = useCallback((text: string, tone: ToastNotice['tone'] = 'success') => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
@@ -186,12 +235,14 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const setVetVerification = useCallback(
     (vetId: string, status: VerificationStatus, reason?: string) => {
-      setState((prev) => ({
-        ...prev,
-        vets: prev.vets.map((v) =>
+      setState((prev) => {
+        const nextVets = prev.vets.map((v) =>
           v.id === vetId ? { ...v, verificationStatus: status, rejectionReason: reason } : v
-        ),
-      }));
+        );
+        const updated = nextVets.find((v) => v.id === vetId);
+        if (updated) void upsertSupabaseRecord('vets', updated);
+        return { ...prev, vets: nextVets };
+      });
       const label =
         status === 'verified'
           ? 'Perfil aprobado y publicado en el buscador'
@@ -218,10 +269,12 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const updateSpecialty = useCallback(
     (id: string, patch: Partial<Specialty>) => {
-      setState((prev) => ({
-        ...prev,
-        specialties: prev.specialties.map((s) => (s.id === id ? { ...s, ...patch } : s)),
-      }));
+      setState((prev) => {
+        const next = prev.specialties.map((s) => (s.id === id ? { ...s, ...patch } : s));
+        const updated = next.find((s) => s.id === id);
+        if (updated) void upsertSupabaseRecord('specialties', updated);
+        return { ...prev, specialties: next };
+      });
       notify('Especialidad actualizada');
     },
     [notify]
@@ -229,10 +282,12 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const toggleSpecialty = useCallback(
     (id: string) => {
-      setState((prev) => ({
-        ...prev,
-        specialties: prev.specialties.map((s) => (s.id === id ? { ...s, active: !s.active } : s)),
-      }));
+      setState((prev) => {
+        const next = prev.specialties.map((s) => (s.id === id ? { ...s, active: !s.active } : s));
+        const updated = next.find((s) => s.id === id);
+        if (updated) void upsertSupabaseRecord('specialties', updated);
+        return { ...prev, specialties: next };
+      });
       notify('Estado del servicio actualizado', 'info');
     },
     [notify]
@@ -251,10 +306,12 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const updatePlan = useCallback(
     (id: PlanId, patch: Partial<SubscriptionPlan>) => {
-      setState((prev) => ({
-        ...prev,
-        plans: prev.plans.map((p) => (p.id === id ? { ...p, ...patch } : p)),
-      }));
+      setState((prev) => {
+        const next = prev.plans.map((p) => (p.id === id ? { ...p, ...patch } : p));
+        const updated = next.find((p) => p.id === id);
+        if (updated) void upsertSupabaseRecord('plans', updated);
+        return { ...prev, plans: next };
+      });
       notify('Plan actualizado');
     },
     [notify]
@@ -262,10 +319,12 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const togglePlanActive = useCallback(
     (id: PlanId) => {
-      setState((prev) => ({
-        ...prev,
-        plans: prev.plans.map((p) => (p.id === id ? { ...p, active: !p.active } : p)),
-      }));
+      setState((prev) => {
+        const next = prev.plans.map((p) => (p.id === id ? { ...p, active: !p.active } : p));
+        const updated = next.find((p) => p.id === id);
+        if (updated) void upsertSupabaseRecord('plans', updated);
+        return { ...prev, plans: next };
+      });
       notify('Visibilidad del plan actualizada', 'info');
     },
     [notify]
@@ -273,10 +332,12 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const toggleInvoiceStatus = useCallback(
     (id: string, status: Invoice['status']) => {
-      setState((prev) => ({
-        ...prev,
-        invoices: prev.invoices.map((i) => (i.id === id ? { ...i, status } : i)),
-      }));
+      setState((prev) => {
+        const next = prev.invoices.map((i) => (i.id === id ? { ...i, status } : i));
+        const updated = next.find((i) => i.id === id);
+        if (updated) void upsertSupabaseRecord('invoices', updated);
+        return { ...prev, invoices: next };
+      });
       notify(status === 'paid' ? 'Factura marcada como pagada' : 'Factura marcada como pendiente', 'info');
     },
     [notify]
@@ -289,6 +350,8 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
         const nextReviews = prev.reviews.map((r) =>
           r.id === reviewId ? { ...r, status, reported: status === 'flagged' } : r
         );
+        const updated = nextReviews.find((r) => r.id === reviewId);
+        if (updated) void upsertSupabaseRecord('reviews', updated);
         const nextVets = target
           ? recalculateVetRating(prev.vets, nextReviews, target.vetId)
           : prev.vets;
@@ -323,6 +386,8 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
               }
             : r
         );
+        const updated = nextReviews.find((r) => r.id === reviewId);
+        if (updated) void upsertSupabaseRecord('reviews', updated);
         const target = prev.reviews.find((r) => r.id === reviewId);
         return {
           ...prev,
@@ -337,10 +402,12 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const toggleOwnerBlocked = useCallback(
     (ownerId: string) => {
-      setState((prev) => ({
-        ...prev,
-        owners: prev.owners.map((o) => (o.id === ownerId ? { ...o, blocked: !o.blocked } : o)),
-      }));
+      setState((prev) => {
+        const next = prev.owners.map((o) => (o.id === ownerId ? { ...o, blocked: !o.blocked } : o));
+        const updated = next.find((o) => o.id === ownerId);
+        if (updated) void upsertSupabaseRecord('owners', updated);
+        return { ...prev, owners: next };
+      });
       notify('Estado de la cuenta actualizado', 'info');
     },
     [notify]
@@ -380,10 +447,12 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const updatePet = useCallback(
     (petId: string, patch: Partial<Pet>) => {
-      setState((prev) => ({
-        ...prev,
-        pets: prev.pets.map((p) => (p.id === petId ? { ...p, ...patch } : p)),
-      }));
+      setState((prev) => {
+        const next = prev.pets.map((p) => (p.id === petId ? { ...p, ...patch } : p));
+        const updated = next.find((p) => p.id === petId);
+        if (updated) void upsertSupabaseRecord('pets', updated);
+        return { ...prev, pets: next };
+      });
       notify('Perfil de mascota actualizado');
     },
     [notify]
@@ -405,11 +474,14 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
       setState((prev) => {
         const pet = prev.pets.find((p) => p.id === petId);
         const reminderOwnerId = pet?.ownerId || prev.activeOwnerId || 'owner-1';
+        const nextPets = prev.pets.map((p) =>
+          p.id === petId ? { ...p, vaccines: [{ ...vaccine, id, status }, ...p.vaccines] } : p
+        );
+        const updatedPet = nextPets.find((p) => p.id === petId);
+        if (updatedPet) void upsertSupabaseRecord('pets', updatedPet);
         return {
           ...prev,
-          pets: prev.pets.map((p) =>
-            p.id === petId ? { ...p, vaccines: [{ ...vaccine, id, status }, ...p.vaccines] } : p
-          ),
+          pets: nextPets,
           reminders: [
             {
               id: `rem-${Date.now()}`,
@@ -432,22 +504,26 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const updateOwnerChannels = useCallback(
     (ownerId: string, channels: OwnerProfile['preferredChannels']) => {
-      setState((prev) => ({
-        ...prev,
-        owners: prev.owners.map((o) =>
+      setState((prev) => {
+        const next = prev.owners.map((o) =>
           o.id === ownerId ? { ...o, preferredChannels: channels } : o
-        ),
-      }));
+        );
+        const updated = next.find((o) => o.id === ownerId);
+        if (updated) void upsertSupabaseRecord('owners', updated);
+        return { ...prev, owners: next };
+      });
       notify('Preferencias de notificación guardadas');
     },
     [notify]
   );
 
   const markReminderRead = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      reminders: prev.reminders.map((r) => (r.id === id ? { ...r, read: true } : r)),
-    }));
+    setState((prev) => {
+      const next = prev.reminders.map((r) => (r.id === id ? { ...r, read: true } : r));
+      const updated = next.find((r) => r.id === id);
+      if (updated) void upsertSupabaseRecord('reminders', updated);
+      return { ...prev, reminders: next };
+    });
   }, []);
 
   const registerVet = useCallback(
@@ -468,10 +544,12 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const updateVetProfile = useCallback(
     (vetId: string, patch: Partial<VetProfile>) => {
-      setState((prev) => ({
-        ...prev,
-        vets: prev.vets.map((v) => (v.id === vetId ? { ...v, ...patch } : v)),
-      }));
+      setState((prev) => {
+        const next = prev.vets.map((v) => (v.id === vetId ? { ...v, ...patch } : v));
+        const updated = next.find((v) => v.id === vetId);
+        if (updated) void upsertSupabaseRecord('vets', updated);
+        return { ...prev, vets: next };
+      });
       notify('Perfil profesional actualizado');
     },
     [notify]
@@ -480,12 +558,14 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
   const addBlockedSlot = useCallback(
     (vetId: string, slot: Omit<BlockedSlot, 'id'>) => {
       const id = `blk-${Date.now()}`;
-      setState((prev) => ({
-        ...prev,
-        vets: prev.vets.map((v) =>
+      setState((prev) => {
+        const next = prev.vets.map((v) =>
           v.id === vetId ? { ...v, blockedSlots: [...v.blockedSlots, { ...slot, id }] } : v
-        ),
-      }));
+        );
+        const updated = next.find((v) => v.id === vetId);
+        if (updated) void upsertSupabaseRecord('vets', updated);
+        return { ...prev, vets: next };
+      });
       notify('Bloqueo de horario registrado');
     },
     [notify]
@@ -493,14 +573,16 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const removeBlockedSlot = useCallback(
     (vetId: string, slotId: string) => {
-      setState((prev) => ({
-        ...prev,
-        vets: prev.vets.map((v) =>
+      setState((prev) => {
+        const next = prev.vets.map((v) =>
           v.id === vetId
             ? { ...v, blockedSlots: v.blockedSlots.filter((b) => b.id !== slotId) }
             : v
-        ),
-      }));
+        );
+        const updated = next.find((v) => v.id === vetId);
+        if (updated) void upsertSupabaseRecord('vets', updated);
+        return { ...prev, vets: next };
+      });
       notify('Horario liberado', 'info');
     },
     [notify]
@@ -508,14 +590,16 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const replyToReview = useCallback(
     (reviewId: string, reply: string) => {
-      setState((prev) => ({
-        ...prev,
-        reviews: prev.reviews.map((r) =>
+      setState((prev) => {
+        const next = prev.reviews.map((r) =>
           r.id === reviewId
             ? { ...r, vetReply: reply, vetReplyDate: todayISO() }
             : r
-        ),
-      }));
+        );
+        const updated = next.find((r) => r.id === reviewId);
+        if (updated) void upsertSupabaseRecord('reviews', updated);
+        return { ...prev, reviews: next };
+      });
       notify('Respuesta publicada en la reseña');
     },
     [notify]
@@ -541,9 +625,13 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
                 concept: `Suscripción mensual — ${plan.name}`,
               }
             : null;
+        const nextVets = prev.vets.map((v) => (v.id === vetId ? { ...v, planId } : v));
+        const updatedVet = nextVets.find((v) => v.id === vetId);
+        if (updatedVet) void upsertSupabaseRecord('vets', updatedVet);
+        if (newInvoice) void upsertSupabaseRecord('invoices', newInvoice);
         return {
           ...prev,
-          vets: prev.vets.map((v) => (v.id === vetId ? { ...v, planId } : v)),
+          vets: nextVets,
           invoices: newInvoice ? [newInvoice, ...prev.invoices] : prev.invoices,
         };
       });
@@ -556,7 +644,16 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
     setState((prev) => ({
       ...prev,
       vets: prev.vets.map((v) =>
-        v.id === vetId ? { ...v, profileViews: v.profileViews + 1, profileClicks: v.profileClicks + 1 } : v
+        v.id === vetId ? { ...v, profileViews: v.profileViews + 1 } : v
+      ),
+    }));
+  }, []);
+
+  const recordVetClick = useCallback((vetId: string) => {
+    setState((prev) => ({
+      ...prev,
+      vets: prev.vets.map((v) =>
+        v.id === vetId ? { ...v, profileClicks: v.profileClicks + 1 } : v
       ),
     }));
   }, []);
@@ -662,6 +759,50 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
     (id: string, status: AppointmentStatus) => {
       setState((prev) => {
         const target = prev.appointments.find((a) => a.id === id);
+        const wasPaidAndCancelled =
+          target && status === 'cancelled' && target.status !== 'cancelled' && target.paymentStatus === 'paid';
+
+        const nextAppointments = prev.appointments.map((a) => {
+          if (a.id !== id) return a;
+          return {
+            ...a,
+            status,
+            paymentStatus: wasPaidAndCancelled ? ('refunded' as const) : a.paymentStatus,
+          };
+        });
+        const updatedApt = nextAppointments.find((a) => a.id === id);
+        if (updatedApt) void upsertSupabaseRecord('appointments', updatedApt);
+
+        const nextVets = wasPaidAndCancelled
+          ? prev.vets.map((v) =>
+              v.id === target.vetId
+                ? { ...v, monthlyRevenue: Math.max(0, v.monthlyRevenue - target.price) }
+                : v
+            )
+          : prev.vets;
+
+        const refundInvoice: Invoice[] = wasPaidAndCancelled
+          ? [
+              {
+                id: `inv-ref-${Date.now()}`,
+                vetId: target.vetId,
+                vetName: target.vetName,
+                clinicName: target.clinicName,
+                planName: 'Reembolso',
+                type: 'consultation',
+                amount: -target.price,
+                status: 'paid',
+                date: todayISO(),
+                concept: `Reembolso por cancelación — ${target.petName} (${target.serviceName})`,
+              },
+            ]
+          : [];
+        if (wasPaidAndCancelled) {
+          const updatedVet = nextVets.find((v) => v.id === target.vetId);
+          if (updatedVet) void upsertSupabaseRecord('vets', updatedVet);
+          if (refundInvoice[0]) void upsertSupabaseRecord('invoices', refundInvoice[0]);
+        }
+
         const addReviewReminder =
           target && status === 'completed'
             ? [
@@ -679,7 +820,9 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
             : [];
         return {
           ...prev,
-          appointments: prev.appointments.map((a) => (a.id === id ? { ...a, status } : a)),
+          appointments: nextAppointments,
+          vets: nextVets,
+          invoices: [...refundInvoice, ...prev.invoices],
           reminders: [...addReviewReminder, ...prev.reminders],
         };
       });
@@ -689,7 +832,7 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
         checked_in: 'Check-in registrado en sala de espera',
         in_progress: 'Paciente en consulta',
         completed: 'Consulta cerrada y lista para reseña',
-        cancelled: 'Cita cancelada',
+        cancelled: 'Cita cancelada (reembolso aplicado si estaba pagada)',
       };
       notify(labels[status], status === 'cancelled' ? 'info' : 'success');
     },
@@ -712,25 +855,30 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
         );
         if (!check.ok) return { ok: false, error: check.message || 'Ese horario no está disponible.' };
       }
-      setState((prev) => ({
-        ...prev,
-        appointments: prev.appointments.map((a) =>
-          a.id === id ? { ...a, date, time, status: 'confirmed' } : a
-        ),
-        reminders: [
-          {
-            id: `rem-res-${Date.now()}`,
-            ownerId: target.ownerId,
-            type: 'appointment',
-            title: `Cita reagendada: ${target.petName}`,
-            message: `Nuevo horario con ${target.vetName}: ${date} a las ${time}.`,
-            dueDate: date,
-            channel: 'WhatsApp',
-            read: false,
-          },
-          ...prev.reminders,
-        ],
-      }));
+      setState((prev) => {
+        const nextAppointments = prev.appointments.map((a) =>
+          a.id === id ? { ...a, date, time, status: 'confirmed' as const } : a
+        );
+        const updatedApt = nextAppointments.find((a) => a.id === id);
+        if (updatedApt) void upsertSupabaseRecord('appointments', updatedApt);
+        return {
+          ...prev,
+          appointments: nextAppointments,
+          reminders: [
+            {
+              id: `rem-res-${Date.now()}`,
+              ownerId: target.ownerId,
+              type: 'appointment',
+              title: `Cita reagendada: ${target.petName}`,
+              message: `Nuevo horario con ${target.vetName}: ${date} a las ${time}.`,
+              dueDate: date,
+              channel: 'WhatsApp',
+              read: false,
+            },
+            ...prev.reminders,
+          ],
+        };
+      });
       notify(`Cita reagendada para el ${date} a las ${time}`);
       return { ok: true };
     },
@@ -754,15 +902,22 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
           date: todayISO(),
           concept: `Pago mostrador — ${target.petName} (${target.serviceName})`,
         };
+        const nextAppointments = prev.appointments.map((a) =>
+          a.id === id ? { ...a, paymentMethod: method, paymentStatus: status } : a
+        );
+        const nextVets = prev.vets.map((v) =>
+          v.id === target.vetId ? { ...v, monthlyRevenue: v.monthlyRevenue + target.price } : v
+        );
+        const updatedApt = nextAppointments.find((a) => a.id === id);
+        const updatedVet = nextVets.find((v) => v.id === target.vetId);
+        if (updatedApt) void upsertSupabaseRecord('appointments', updatedApt);
+        if (updatedVet) void upsertSupabaseRecord('vets', updatedVet);
+        void upsertSupabaseRecord('invoices', inv);
         return {
           ...prev,
-          appointments: prev.appointments.map((a) =>
-            a.id === id ? { ...a, paymentMethod: method, paymentStatus: status } : a
-          ),
+          appointments: nextAppointments,
           invoices: [inv, ...prev.invoices],
-          vets: prev.vets.map((v) =>
-            v.id === target.vetId ? { ...v, monthlyRevenue: v.monthlyRevenue + target.price } : v
-          ),
+          vets: nextVets,
         };
       });
       notify('Pago registrado en mostrador');
@@ -772,12 +927,17 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
 
   const sendAppointmentReminder = useCallback(
     (id: string) => {
-      setState((prev) => ({
-        ...prev,
-        appointments: prev.appointments.map((a) =>
+      setState((prev) => {
+        const nextAppointments = prev.appointments.map((a) =>
           a.id === id ? { ...a, reminderSent: true } : a
-        ),
-      }));
+        );
+        const updatedApt = nextAppointments.find((a) => a.id === id);
+        if (updatedApt) void upsertSupabaseRecord('appointments', updatedApt);
+        return {
+          ...prev,
+          appointments: nextAppointments,
+        };
+      });
       notify('Recordatorio enviado por WhatsApp y Push');
     },
     [notify]
@@ -797,40 +957,45 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
           prev.appointments.find((a) => a.id === record.appointmentId)?.ownerId ||
           prev.pets.find((p) => p.id === record.petId)?.ownerId ||
           prev.activeOwnerId;
+        const nextPets = prev.pets.map((p) => {
+          if (p.id !== record.petId) return p;
+          const addedVacs = (newVaccines || []).map((v, idx) => ({
+            ...v,
+            id: `vac-${Date.now()}-${idx}`,
+            status: computeVaccineStatus(v.nextDueDate),
+          }));
+          return {
+            ...p,
+            weightKg: record.weightKg,
+            vaccines: [...addedVacs, ...p.vaccines],
+          };
+        });
+        const nextAppointments = prev.appointments.map((a) =>
+          a.id === record.appointmentId ? { ...a, status: 'completed' as const } : a
+        );
+        const updatedPet = nextPets.find((p) => p.id === record.petId);
+        const updatedApt = nextAppointments.find((a) => a.id === record.appointmentId);
+        if (updatedPet) void upsertSupabaseRecord('pets', updatedPet);
+        if (updatedApt) void upsertSupabaseRecord('appointments', updatedApt);
+        const followUpRem = record.nextFollowUpDate
+          ? {
+              id: `rem-fu-${Date.now()}`,
+              ownerId: aptOwnerId,
+              type: 'deworming' as const,
+              title: `Seguimiento médico para ${record.petName}`,
+              message: `Control o próxima vacuna recomendada con ${record.vetName}.`,
+              dueDate: record.nextFollowUpDate,
+              channel: 'WhatsApp' as const,
+              read: false,
+            }
+          : null;
+        if (followUpRem) void upsertSupabaseRecord('reminders', followUpRem);
         return {
           ...prev,
           medicalRecords: [fullRecord, ...prev.medicalRecords],
-          pets: prev.pets.map((p) => {
-            if (p.id !== record.petId) return p;
-            const addedVacs = (newVaccines || []).map((v, idx) => ({
-              ...v,
-              id: `vac-${Date.now()}-${idx}`,
-              status: computeVaccineStatus(v.nextDueDate),
-            }));
-            return {
-              ...p,
-              weightKg: record.weightKg,
-              vaccines: [...addedVacs, ...p.vaccines],
-            };
-          }),
-          appointments: prev.appointments.map((a) =>
-            a.id === record.appointmentId ? { ...a, status: 'completed' } : a
-          ),
-          reminders: record.nextFollowUpDate
-            ? [
-                {
-                  id: `rem-fu-${Date.now()}`,
-                  ownerId: aptOwnerId,
-                  type: 'deworming',
-                  title: `Seguimiento médico para ${record.petName}`,
-                  message: `Control o próxima vacuna recomendada con ${record.vetName}.`,
-                  dueDate: record.nextFollowUpDate,
-                  channel: 'WhatsApp',
-                  read: false,
-                },
-                ...prev.reminders,
-              ]
-            : prev.reminders,
+          pets: nextPets,
+          appointments: nextAppointments,
+          reminders: followUpRem ? [followUpRem, ...prev.reminders] : prev.reminders,
         };
       });
       notify('Expediente guardado, receta emitida y cita completada');
@@ -843,17 +1008,34 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
     (review: Omit<Review, 'id' | 'date' | 'status'>) => {
       const id = `rev-${Date.now()}`;
       setState((prev) => {
-        const nextReviews: Review[] = [
-          { ...review, id, date: todayISO(), status: 'published' },
-          ...prev.reviews,
-        ];
+        const newRev: Review = { ...review, id, date: todayISO(), status: 'published' };
+        void upsertSupabaseRecord('reviews', newRev);
+        const nextReviews: Review[] = [newRev, ...prev.reviews];
+        const nextReminders = prev.reminders.map((r) =>
+          r.type === 'review' &&
+          (r.message.includes(review.petName) || r.title.includes(review.vetName))
+            ? { ...r, read: true }
+            : r
+        );
+        const nextVets = recalculateVetRating(prev.vets, nextReviews, review.vetId);
+        const nextAppointments = prev.appointments.map((a) =>
+          a.id === review.appointmentId ? { ...a, hasReview: true } : a
+        );
+        const updatedVet = nextVets.find((v) => v.id === review.vetId);
+        const updatedApt = nextAppointments.find((a) => a.id === review.appointmentId);
+        if (updatedVet) void upsertSupabaseRecord('vets', updatedVet);
+        if (updatedApt) void upsertSupabaseRecord('appointments', updatedApt);
+        nextReminders.forEach((r, idx) => {
+          if (r.read && !prev.reminders[idx]?.read) {
+            void upsertSupabaseRecord('reminders', r);
+          }
+        });
         return {
           ...prev,
           reviews: nextReviews,
-          vets: recalculateVetRating(prev.vets, nextReviews, review.vetId),
-          appointments: prev.appointments.map((a) =>
-            a.id === review.appointmentId ? { ...a, hasReview: true } : a
-          ),
+          reminders: nextReminders,
+          vets: nextVets,
+          appointments: nextAppointments,
         };
       });
       notify('Gracias por compartir tu reseña verificada');
@@ -881,9 +1063,11 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const addInvoice = useCallback((inv: Omit<Invoice, 'id'>) => {
+    const fullInv: Invoice = { ...inv, id: `inv-${Date.now()}` };
+    void upsertSupabaseRecord('invoices', fullInv);
     setState((prev) => ({
       ...prev,
-      invoices: [{ ...inv, id: `inv-${Date.now()}` }, ...prev.invoices],
+      invoices: [fullInv, ...prev.invoices],
     }));
   }, []);
 
@@ -918,6 +1102,7 @@ export function PetDoctorProvider({ children }: { children: React.ReactNode }) {
     replyToReview,
     changeVetPlan,
     recordVetView,
+    recordVetClick,
     createAppointment,
     updateAppointmentStatus,
     rescheduleAppointment,

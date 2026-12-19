@@ -88,7 +88,12 @@ export function getWeekdayLabelES(isoDate: string): string {
 export interface SlotStatus {
   time: string;
   available: boolean;
-  reason?: 'booked' | 'blocked' | 'closed';
+  reason?: 'booked' | 'blocked' | 'closed' | 'past';
+}
+
+function getCurrentMinutesToday(): number {
+  const now = new Date();
+  return now.getHours() * 60 + now.getMinutes();
 }
 
 export function checkScheduleAvailability(
@@ -98,15 +103,24 @@ export function checkScheduleAvailability(
   time: string,
   durationMin: number,
   ignoreAppointmentId?: string
-): { ok: boolean; reason?: 'booked' | 'blocked' | 'closed'; message?: string } {
+): { ok: boolean; reason?: 'booked' | 'blocked' | 'closed' | 'past'; message?: string } {
+  const today = todayISO();
+  if (date < today) {
+    return { ok: false, reason: 'past', message: 'No es posible agendar en una fecha pasada.' };
+  }
+
+  const startMin = timeToMinutes(time);
+  const endMin = startMin + durationMin;
+
+  if (date === today && startMin <= getCurrentMinutesToday()) {
+    return { ok: false, reason: 'past', message: 'Ese horario de hoy ya pasó.' };
+  }
+
   const dayLabel = getWeekdayLabelES(date);
   const daySchedule = vet.schedule.find((s) => s.day === dayLabel);
   if (daySchedule && !daySchedule.active) {
     return { ok: false, reason: 'closed', message: `El médico no atiende los ${dayLabel}.` };
   }
-
-  const startMin = timeToMinutes(time);
-  const endMin = startMin + durationMin;
 
   if (daySchedule && daySchedule.active) {
     const workStart = timeToMinutes(daySchedule.start);
@@ -185,11 +199,38 @@ export function computeVaccineStatus(nextDueDate: string): VaccineRecord['status
   return 'applied';
 }
 
-export function readFileAsDataUrl(file: File): Promise<string> {
+/**
+ * Resizes and compresses uploaded photos before storing in localStorage so quota is preserved.
+ */
+export function readFileAsDataUrl(file: File, maxSize = 640, quality = 0.78): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
     reader.onerror = () => reject(new Error('No se pudo leer la imagen'));
+    reader.onload = () => {
+      const rawUrl = String(reader.result || '');
+      const img = new Image();
+      img.onerror = () => resolve(rawUrl);
+      img.onload = () => {
+        const scale = Math.min(1, maxSize / Math.max(img.width || 1, img.height || 1));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        try {
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        } catch {
+          resolve(rawUrl);
+        }
+      };
+      img.src = rawUrl;
+    };
     reader.readAsDataURL(file);
   });
 }

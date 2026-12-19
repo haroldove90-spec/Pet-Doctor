@@ -25,13 +25,17 @@ export function VideoChatModal({
 
   useEffect(() => {
     setMode(initialMode);
+    setSeconds(0);
   }, [initialMode, appointment?.id]);
 
   useEffect(() => {
-    if (mode !== 'video') return;
+    if (mode !== 'video') {
+      setSeconds(0);
+      return;
+    }
     const id = window.setInterval(() => setSeconds((s) => s + 1), 1000);
     return () => window.clearInterval(id);
-  }, [mode]);
+  }, [mode, appointment?.id]);
 
   if (!appointment) return null;
 

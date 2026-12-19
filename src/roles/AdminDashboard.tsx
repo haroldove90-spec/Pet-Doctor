@@ -16,7 +16,7 @@ import { EmptyState } from '../components/EmptyState';
 import { formatCurrency, formatShortDate, VERIFICATION_LABELS } from '../components/labels';
 import { SafeImage } from '../components/SafeImage';
 import { usePetDoctor } from '../store/PetDoctorContext';
-import type { PlanId, Specialty, VerificationStatus, VetProfile } from '../types';
+import type { Invoice, PlanId, Specialty, VerificationStatus, VetProfile } from '../types';
 
 interface AdminDashboardProps {
   onLogout: () => void;
@@ -68,6 +68,10 @@ export function AdminDashboard({ onLogout }: AdminDashboardProps) {
   const [newPlanAnnual, setNewPlanAnnual] = useState('4900');
   const [newPlanComm, setNewPlanComm] = useState('6');
 
+  // Invoice filters
+  const [invoiceTypeFilter, setInvoiceTypeFilter] = useState<'all' | Invoice['type']>('all');
+  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'all' | Invoice['status']>('all');
+
   const pendingVets = state.vets.filter((v) => v.verificationStatus === 'pending');
   const activeVets = state.vets.filter((v) => v.verificationStatus === 'verified');
   const flaggedReviews = state.reviews.filter((r) => r.status === 'flagged' || r.reported);
@@ -89,6 +93,14 @@ export function AdminDashboard({ onLogout }: AdminDashboardProps) {
       return true;
     });
   }, [state.vets, verQuery, verStatusFilter]);
+
+  const filteredInvoices = useMemo(() => {
+    return state.invoices.filter((inv) => {
+      if (invoiceTypeFilter !== 'all' && inv.type !== invoiceTypeFilter) return false;
+      if (invoiceStatusFilter !== 'all' && inv.status !== invoiceStatusFilter) return false;
+      return true;
+    });
+  }, [state.invoices, invoiceTypeFilter, invoiceStatusFilter]);
 
   // Dynamic 6-month chart built strictly from real appointment dates
   const chartData = useMemo(() => {
@@ -556,12 +568,39 @@ export function AdminDashboard({ onLogout }: AdminDashboardProps) {
           )}
 
           <div className="rounded-2xl bg-white border border-[#E2EBE8] overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E2EBE8]">
+            <div className="px-5 py-4 border-b border-[#E2EBE8] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <h2 className="font-display text-base font-bold text-[#102026]">Facturación y comisiones</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={invoiceTypeFilter}
+                  onChange={(e) => setInvoiceTypeFilter(e.target.value as 'all' | Invoice['type'])}
+                  className="min-h-[36px] px-3 rounded-xl border border-[#DCE7E3] text-xs bg-white text-[#102026]"
+                  aria-label="Filtrar por tipo de movimiento"
+                >
+                  <option value="all">Todos los tipos</option>
+                  <option value="subscription">Suscripción</option>
+                  <option value="commission">Comisión</option>
+                  <option value="consultation">Consulta</option>
+                </select>
+                <select
+                  value={invoiceStatusFilter}
+                  onChange={(e) => setInvoiceStatusFilter(e.target.value as 'all' | Invoice['status'])}
+                  className="min-h-[36px] px-3 rounded-xl border border-[#DCE7E3] text-xs bg-white text-[#102026]"
+                  aria-label="Filtrar por estado de pago"
+                >
+                  <option value="all">Todos los estados</option>
+                  <option value="paid">Pagado</option>
+                  <option value="pending">Pendiente</option>
+                </select>
+              </div>
             </div>
             {state.invoices.length === 0 ? (
               <p className="px-5 py-8 text-sm text-[#52676F] text-center">
                 No hay movimientos de facturación registrados.
+              </p>
+            ) : filteredInvoices.length === 0 ? (
+              <p className="px-5 py-8 text-sm text-[#52676F] text-center">
+                No hay facturas que coincidan con los filtros seleccionados.
               </p>
             ) : (
               <div className="overflow-x-auto">
@@ -577,7 +616,7 @@ export function AdminDashboard({ onLogout }: AdminDashboardProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    {state.invoices.map((inv) => (
+                    {filteredInvoices.map((inv) => (
                       <tr key={inv.id} className="border-b border-[#EEF3F1] last:border-b-0 hover:bg-[#F9FBFA]">
                         <td className="py-3 px-5 text-xs text-[#52676F] tabular-nums whitespace-nowrap">
                           {formatShortDate(inv.date)}

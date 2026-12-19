@@ -16,7 +16,7 @@ export type PaymentMethod = 'online' | 'clinic_cash' | 'clinic_card' | 'transfer
 
 export type PaymentStatus = 'paid' | 'pending' | 'refunded';
 
-export type PlanId = 'basic' | 'featured' | 'clinic';
+export type PlanId = 'basic' | 'featured' | 'clinic' | (string & {});
 
 export interface Specialty {
   id: string;
