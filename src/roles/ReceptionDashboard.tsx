@@ -6,65 +6,113 @@ import {
   ClipboardCheck,
   CreditCard,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AppShell, type NavItem } from '../components/AppShell';
 import { EmptyState } from '../components/EmptyState';
 import {
   formatCurrency,
   formatShortDate,
+  getAvailableTimeSlots,
   MODALITY_LABELS,
   PAYMENT_LABELS,
   STATUS_LABELS,
   todayISO,
 } from '../components/labels';
 import { usePetDoctor } from '../store/PetDoctorContext';
-import type { Modality, PaymentMethod } from '../types';
+import type { Appointment, Modality, PaymentMethod } from '../types';
 
 interface ReceptionDashboardProps {
   onLogout: () => void;
 }
 
-const HOURS = ['09:00', '09:30', '10:00', '10:30', '11:00', '11:30', '12:00', '13:00', '14:00', '15:30', '16:00', '17:00', '18:00'];
-
 export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
   const {
     state,
+    setActiveClinicId,
     createAppointment,
     updateAppointmentStatus,
+    rescheduleAppointment,
     registerCounterPayment,
     sendAppointmentReminder,
   } = usePetDoctor();
 
   const [activeTab, setActiveTab] = useState('calendar');
+  const [viewMode, setViewMode] = useState<'columns' | 'table'>('columns');
   const [filterDate, setFilterDate] = useState(todayISO());
   const [filterVetId, setFilterVetId] = useState('all');
+  const [checkInOnlySelectedDate, setCheckInOnlySelectedDate] = useState(false);
 
   // Manual appointment form
-  const [vetId, setVetId] = useState(state.vets[0]?.id || '');
+  const [vetId, setVetId] = useState('');
+  const [linkedPetId, setLinkedPetId] = useState('');
   const [ownerName, setOwnerName] = useState('');
   const [ownerPhone, setOwnerPhone] = useState('');
   const [petName, setPetName] = useState('');
   const [serviceName, setServiceName] = useState('Consulta general');
   const [price, setPrice] = useState('650');
   const [date, setDate] = useState(todayISO());
-  const [time, setTime] = useState('12:00');
+  const [time, setTime] = useState('');
   const [modality, setModality] = useState<Modality>('clinic');
   const [source, setSource] = useState<'phone' | 'whatsapp' | 'walk_in'>('whatsapp');
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState('');
 
+  // Reschedule modal
+  const [rescheduleApt, setRescheduleApt] = useState<Appointment | null>(null);
+  const [resDate, setResDate] = useState(todayISO());
+  const [resTime, setResTime] = useState('');
+  const [resError, setResError] = useState('');
+
   // Counter payment selection map
   const [payMethodMap, setPayMethodMap] = useState<Record<string, PaymentMethod>>({});
 
-  const visibleAppointments = state.appointments
+  // Build clinic list strictly from existing verified/active clinics
+  const clinics = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const v of state.vets) {
+      if (!map.has(v.clinicId)) {
+        map.set(v.clinicId, v.clinicName);
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [state.vets]);
+
+  const currentClinicId =
+    clinics.find((c) => c.id === state.activeClinicId)?.id || clinics[0]?.id || '';
+
+  const clinicVets = useMemo(
+    () => state.vets.filter((v) => v.clinicId === currentClinicId),
+    [state.vets, currentClinicId]
+  );
+
+  const clinicAppointments = useMemo(
+    () => state.appointments.filter((a) => a.clinicId === currentClinicId),
+    [state.appointments, currentClinicId]
+  );
+
+  const visibleAppointments = clinicAppointments
     .filter((a) => (filterVetId === 'all' ? true : a.vetId === filterVetId))
     .filter((a) => (!filterDate ? true : a.date === filterDate))
     .sort((a, b) => a.time.localeCompare(b.time));
 
-  const waitingCount = state.appointments.filter((a) => a.status === 'checked_in').length;
-  const pendingCheckIn = state.appointments.filter(
-    (a) => a.status === 'confirmed' || a.status === 'pending' || a.status === 'checked_in'
-  );
+  const waitingCount = clinicAppointments.filter((a) => a.status === 'checked_in').length;
+  const pendingCheckIn = clinicAppointments.filter((a) => {
+    if (checkInOnlySelectedDate && filterDate && a.date !== filterDate) return false;
+    return a.status === 'confirmed' || a.status === 'pending' || a.status === 'checked_in';
+  });
+
+  const selectedManualVet = clinicVets.find((v) => v.id === vetId) || clinicVets[0] || null;
+  const manualSlots = useMemo(() => {
+    if (!selectedManualVet) return [];
+    return getAvailableTimeSlots(selectedManualVet, state.appointments, date, 30);
+  }, [selectedManualVet, state.appointments, date]);
+
+  const rescheduleSlots = useMemo(() => {
+    if (!rescheduleApt) return [];
+    const v = clinicVets.find((vet) => vet.id === rescheduleApt.vetId);
+    if (!v) return [];
+    return getAvailableTimeSlots(v, state.appointments, resDate, rescheduleApt.durationMin || 30, rescheduleApt.id);
+  }, [rescheduleApt, clinicVets, state.appointments, resDate]);
 
   const navItems: NavItem[] = [
     { id: 'calendar', label: 'Agenda centralizada', shortLabel: 'Agenda', icon: CalendarRange },
@@ -78,22 +126,37 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
     },
   ];
 
+  const handleLinkExistingPet = (petId: string) => {
+    setLinkedPetId(petId);
+    const pet = state.pets.find((p) => p.id === petId);
+    if (pet) {
+      setPetName(pet.name);
+      setOwnerName(pet.ownerName);
+      setOwnerPhone(pet.ownerPhone);
+    }
+  };
+
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
-    const vet = state.vets.find((v) => v.id === (vetId || state.vets[0]?.id));
-    if (!vet) {
-      setFormError('No hay médicos veterinarios registrados todavía.');
+    if (!selectedManualVet) {
+      setFormError('No hay médicos registrados en esta clínica.');
       return;
     }
+    if (!time) {
+      setFormError('Selecciona un horario disponible.');
+      return;
+    }
+    const linkedPet = linkedPetId ? state.pets.find((p) => p.id === linkedPetId) : null;
+
     const res = createAppointment({
-      vetId: vet.id,
-      vetName: vet.name,
-      clinicId: vet.clinicId,
-      clinicName: vet.clinicName,
-      petId: `pet-manual-${Date.now()}`,
+      vetId: selectedManualVet.id,
+      vetName: selectedManualVet.name,
+      clinicId: selectedManualVet.clinicId,
+      clinicName: selectedManualVet.clinicName,
+      petId: linkedPet ? linkedPet.id : `pet-manual-${Date.now()}`,
       petName: petName.trim(),
-      ownerId: `owner-manual-${Date.now()}`,
+      ownerId: linkedPet ? linkedPet.ownerId : `owner-manual-${Date.now()}`,
       ownerName: ownerName.trim(),
       ownerPhone: ownerPhone.trim(),
       serviceName: serviceName.trim() || 'Consulta general',
@@ -113,10 +176,12 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
       setFormError(res.error || 'No se pudo registrar la cita.');
       return;
     }
+    setLinkedPetId('');
     setOwnerName('');
     setOwnerPhone('');
     setPetName('');
     setNotes('');
+    setTime('');
     setFilterDate(date);
     setActiveTab('calendar');
   };
@@ -129,6 +194,36 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
       onTabChange={setActiveTab}
       onLogout={onLogout}
     >
+      {/* Active Clinic Switcher */}
+      {clinics.length > 0 && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E2EBE8]">
+          <div>
+            <p className="text-xs text-[#52676F]">Clínica activa</p>
+            <p className="font-display text-sm font-semibold text-[#102026]">
+              {clinics.find((c) => c.id === currentClinicId)?.name} · {clinicVets.length} médico(s)
+            </p>
+          </div>
+          {clinics.length > 1 && (
+            <select
+              value={currentClinicId}
+              onChange={(e) => {
+                setActiveClinicId(e.target.value);
+                setFilterVetId('all');
+                setVetId('');
+              }}
+              className="min-h-[38px] px-3 rounded-xl border border-[#DCE7E3] text-sm bg-white"
+              aria-label="Seleccionar clínica"
+            >
+              {clinics.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
+
       {activeTab === 'calendar' && (
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -137,7 +232,7 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
                 Agenda centralizada de clínica
               </h1>
               <p className="mt-1 text-sm text-[#52676F]">
-                Visualiza y coordina las citas de todos los médicos para evitar empalmes.
+                Visualiza las citas de todos los médicos de esta clínica para evitar empalmes.
               </p>
             </div>
             <button
@@ -150,47 +245,155 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
             </button>
           </div>
 
-          <div className="rounded-2xl bg-white border border-[#E2EBE8] p-4 flex flex-wrap items-center gap-3">
-            <label className="text-xs font-medium text-[#52676F] flex items-center gap-2">
-              Fecha:
-              <input
-                type="date"
-                value={filterDate}
-                onChange={(e) => setFilterDate(e.target.value)}
-                className="min-h-[38px] px-3 rounded-xl border border-[#DCE7E3] text-sm text-[#102026] tabular-nums"
-              />
-            </label>
-            <label className="text-xs font-medium text-[#52676F] flex items-center gap-2">
-              Médico:
-              <select
-                value={filterVetId}
-                onChange={(e) => setFilterVetId(e.target.value)}
-                className="min-h-[38px] px-3 rounded-xl border border-[#DCE7E3] text-sm text-[#102026] bg-white"
-              >
-                <option value="all">Todos los médicos</option>
-                {state.vets.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {filterDate && (
+          <div className="rounded-2xl bg-white border border-[#E2EBE8] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="text-xs font-medium text-[#52676F] flex items-center gap-2">
+                Fecha:
+                <input
+                  type="date"
+                  value={filterDate}
+                  onChange={(e) => setFilterDate(e.target.value)}
+                  className="min-h-[38px] px-3 rounded-xl border border-[#DCE7E3] text-sm text-[#102026] tabular-nums"
+                />
+              </label>
+              <label className="text-xs font-medium text-[#52676F] flex items-center gap-2">
+                Médico:
+                <select
+                  value={filterVetId}
+                  onChange={(e) => setFilterVetId(e.target.value)}
+                  className="min-h-[38px] px-3 rounded-xl border border-[#DCE7E3] text-sm text-[#102026] bg-white"
+                >
+                  <option value="all">Todos</option>
+                  {clinicVets.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {filterDate && (
+                <button
+                  type="button"
+                  onClick={() => setFilterDate('')}
+                  className="text-xs font-semibold text-[#00796B] hover:underline cursor-pointer"
+                >
+                  Todas las fechas
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 p-0.5 bg-[#F1F6F4] rounded-lg">
               <button
                 type="button"
-                onClick={() => setFilterDate('')}
-                className="text-xs font-semibold text-[#00796B] hover:underline cursor-pointer ml-auto"
+                onClick={() => setViewMode('columns')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                  viewMode === 'columns' ? 'bg-white text-[#102026] shadow-xs' : 'text-[#52676F]'
+                }`}
               >
-                Ver todas las fechas
+                Por médico
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                  viewMode === 'table' ? 'bg-white text-[#102026] shadow-xs' : 'text-[#52676F]'
+                }`}
+              >
+                Tabla
+              </button>
+            </div>
           </div>
 
-          {visibleAppointments.length === 0 ? (
+          {clinicVets.length === 0 ? (
+            <EmptyState
+              icon={<CalendarRange className="w-8 h-8" />}
+              title="Sin clínicas o médicos registrados"
+              description="Cuando se registre un médico veterinario en el sistema, podrás administrar la agenda centralizada de su clínica aquí."
+            />
+          ) : viewMode === 'columns' ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {clinicVets
+                .filter((v) => filterVetId === 'all' || v.id === filterVetId)
+                .map((vet) => {
+                  const vetDayApts = visibleAppointments.filter((a) => a.vetId === vet.id);
+                  return (
+                    <div key={vet.id} className="rounded-2xl bg-white border border-[#E2EBE8] overflow-hidden">
+                      <div className="px-5 py-3.5 border-b border-[#EEF3F1] bg-[#F9FBFA] flex items-center justify-between">
+                        <div>
+                          <h3 className="font-display text-sm font-bold text-[#102026]">{vet.name}</h3>
+                          <p className="text-xs text-[#52676F] tabular-nums">
+                            {vetDayApts.length} cita(s) {filterDate ? `el ${formatShortDate(filterDate)}` : ''}
+                          </p>
+                        </div>
+                      </div>
+                      {vetDayApts.length === 0 ? (
+                        <p className="p-5 text-xs text-[#60757D]">Sin citas programadas para este filtro.</p>
+                      ) : (
+                        <div className="divide-y divide-[#EEF3F1]">
+                          {vetDayApts.map((apt) => {
+                            const st = STATUS_LABELS[apt.status];
+                            return (
+                              <div key={apt.id} className="p-4 space-y-2">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div>
+                                    <span className="font-mono text-xs font-bold text-[#00796B] tabular-nums mr-2">
+                                      {apt.time}
+                                    </span>
+                                    <span className="text-sm font-semibold text-[#102026]">{apt.petName}</span>
+                                    <p className="text-xs text-[#52676F]">
+                                      {apt.ownerName} · {apt.serviceName} · {MODALITY_LABELS[apt.modality]}
+                                    </p>
+                                  </div>
+                                  <span className={`text-xs font-semibold shrink-0 ${st.color}`}>{st.label}</span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {(apt.status === 'pending' || apt.status === 'confirmed') && (
+                                    <button
+                                      type="button"
+                                      onClick={() => updateAppointmentStatus(apt.id, 'checked_in')}
+                                      className="px-2.5 py-1 rounded-lg bg-[#00796B] text-white text-xs font-semibold cursor-pointer"
+                                    >
+                                      Check-in
+                                    </button>
+                                  )}
+                                  {apt.status !== 'completed' && apt.status !== 'cancelled' && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setRescheduleApt(apt);
+                                          setResDate(apt.date);
+                                          setResTime('');
+                                          setResError('');
+                                        }}
+                                        className="px-2.5 py-1 rounded-lg border border-[#DCE7E3] text-xs font-medium text-[#3B5158] cursor-pointer"
+                                      >
+                                        Reagendar
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => updateAppointmentStatus(apt.id, 'cancelled')}
+                                        className="px-2.5 py-1 rounded-lg text-xs text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                                      >
+                                        Cancelar
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          ) : visibleAppointments.length === 0 ? (
             <EmptyState
               icon={<CalendarRange className="w-8 h-8" />}
               title="Sin citas en esta vista"
-              description="Cambia la fecha o médico seleccionado, o registra una nueva cita recibida por teléfono o WhatsApp."
+              description="Cambia la fecha o médico seleccionado, o registra una nueva cita."
               actionLabel="Registrar cita manual"
               onAction={() => setActiveTab('manual')}
             />
@@ -203,9 +406,8 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
                       <th className="py-3 px-4 font-medium">Hora</th>
                       <th className="py-3 px-4 font-medium">Paciente y dueño</th>
                       <th className="py-3 px-4 font-medium">Médico</th>
-                      <th className="py-3 px-4 font-medium">Canal</th>
                       <th className="py-3 px-4 font-medium">Estado</th>
-                      <th className="py-3 px-4 font-medium text-right">Acción</th>
+                      <th className="py-3 px-4 font-medium text-right">Acciones</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -227,37 +429,41 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
                           </td>
                           <td className="py-3 px-4 text-[#3B5158] whitespace-nowrap">
                             {apt.vetName}
-                            <div className="text-xs text-[#60757D]">{MODALITY_LABELS[apt.modality]}</div>
-                          </td>
-                          <td className="py-3 px-4 text-xs text-[#52676F] whitespace-nowrap capitalize">
-                            {apt.source === 'app'
-                              ? 'App'
-                              : apt.source === 'phone'
-                              ? 'Teléfono'
-                              : apt.source === 'whatsapp'
-                              ? 'WhatsApp'
-                              : 'Mostrador'}
                           </td>
                           <td className={`py-3 px-4 text-xs font-semibold whitespace-nowrap ${st.color}`}>
                             {st.label}
                           </td>
-                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
                             {(apt.status === 'pending' || apt.status === 'confirmed') && (
                               <button
                                 type="button"
                                 onClick={() => updateAppointmentStatus(apt.id, 'checked_in')}
-                                className="px-3 py-1.5 rounded-lg bg-[#00796B] text-white text-xs font-semibold cursor-pointer"
+                                className="px-2.5 py-1.5 rounded-lg bg-[#00796B] text-white text-xs font-semibold cursor-pointer"
                               >
                                 Check-in
                               </button>
                             )}
-                            {apt.status === 'checked_in' && (
+                            {apt.status !== 'completed' && apt.status !== 'cancelled' && (
                               <button
                                 type="button"
-                                onClick={() => updateAppointmentStatus(apt.id, 'in_progress')}
-                                className="px-3 py-1.5 rounded-lg bg-[#102026] text-white text-xs font-semibold cursor-pointer"
+                                onClick={() => {
+                                  setRescheduleApt(apt);
+                                  setResDate(apt.date);
+                                  setResTime('');
+                                  setResError('');
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg border border-[#DCE7E3] text-xs font-medium text-[#3B5158] cursor-pointer"
                               >
-                                Pasar a consulta
+                                Reagendar
+                              </button>
+                            )}
+                            {apt.status !== 'completed' && apt.status !== 'cancelled' && (
+                              <button
+                                type="button"
+                                onClick={() => updateAppointmentStatus(apt.id, 'cancelled')}
+                                className="px-2.5 py-1.5 rounded-lg text-xs text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                              >
+                                Cancelar
                               </button>
                             )}
                           </td>
@@ -279,7 +485,7 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
               Registro de cita manual
             </h1>
             <p className="mt-1 text-sm text-[#52676F]">
-              Agenda pacientes que llaman por teléfono, WhatsApp o acuden a mostrador. El sistema valida automáticamente que no existan empalmes.
+              Vincula un paciente existente o da de alta uno nuevo por teléfono, WhatsApp o mostrador. Los horarios ocupados se bloquean automáticamente.
             </p>
           </div>
 
@@ -290,18 +496,41 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
               </p>
             )}
 
+            {state.pets.length > 0 && (
+              <div>
+                <label className="block text-xs font-medium text-[#52676F] mb-1">
+                  Vincular a paciente registrado (opcional)
+                </label>
+                <select
+                  value={linkedPetId}
+                  onChange={(e) => handleLinkExistingPet(e.target.value)}
+                  className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm bg-white"
+                >
+                  <option value="">Nuevo paciente (captura manual)</option>
+                  {state.pets.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.species}) — {p.ownerName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
                 <label className="block text-xs font-medium text-[#52676F] mb-1">Médico veterinario</label>
                 <select
-                  value={vetId || state.vets[0]?.id || ''}
-                  onChange={(e) => setVetId(e.target.value)}
+                  value={selectedManualVet?.id || ''}
+                  onChange={(e) => {
+                    setVetId(e.target.value);
+                    setTime('');
+                  }}
                   className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm bg-white"
                 >
-                  {state.vets.length === 0 ? (
-                    <option value="">Sin médicos disponibles</option>
+                  {clinicVets.length === 0 ? (
+                    <option value="">Sin médicos en esta clínica</option>
                   ) : (
-                    state.vets.map((v) => (
+                    clinicVets.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.name}
                       </option>
@@ -342,19 +571,8 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
 
               <div>
                 <label className="block text-xs font-medium text-[#52676F] mb-1">Fecha</label>
-                <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
+                <input type="date" value={date} onChange={(e) => { setDate(e.target.value); setTime(''); }} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-[#52676F] mb-1">Hora</label>
-                <select value={time} onChange={(e) => setTime(e.target.value)} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm bg-white tabular-nums">
-                  {HOURS.map((h) => (
-                    <option key={h} value={h}>
-                      {h} hrs
-                    </option>
-                  ))}
-                </select>
-              </div>
-
               <div>
                 <label className="block text-xs font-medium text-[#52676F] mb-1">Modalidad</label>
                 <select value={modality} onChange={(e) => setModality(e.target.value as Modality)} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm bg-white">
@@ -363,20 +581,55 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
                   <option value="video">Videoconsulta</option>
                 </select>
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#52676F] mb-2">
+                Horarios disponibles para {formatShortDate(date)}
+              </label>
+              {manualSlots.length === 0 ? (
+                <p className="text-xs text-[#B45309]">El médico seleccionado no labora en esta fecha.</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {manualSlots.map((slot) => (
+                    <button
+                      key={slot.time}
+                      type="button"
+                      disabled={!slot.available}
+                      onClick={() => {
+                        setTime(slot.time);
+                        setFormError('');
+                      }}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-mono tabular-nums ${
+                        !slot.available
+                          ? 'bg-[#EDF2F0] text-[#94A8A2] line-through cursor-not-allowed'
+                          : time === slot.time
+                          ? 'bg-[#00796B] text-white border-[#00796B] cursor-pointer'
+                          : 'bg-white border-[#DCE7E3] cursor-pointer'
+                      }`}
+                    >
+                      {slot.time}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-[#52676F] mb-1">Costo estimado (MXN)</label>
                 <input type="number" value={price} onChange={(e) => setPrice(e.target.value)} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
               </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-[#52676F] mb-1">Notas de recepción</label>
-              <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Motivo breve o indicaciones" className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm" />
+              <div>
+                <label className="block text-xs font-medium text-[#52676F] mb-1">Notas de recepción</label>
+                <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Motivo breve o indicaciones" className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm" />
+              </div>
             </div>
 
             <button
               type="submit"
-              className="w-full min-h-[44px] rounded-xl bg-[#00796B] text-white text-sm font-semibold hover:bg-[#006357] cursor-pointer"
+              disabled={!time}
+              className="w-full min-h-[44px] rounded-xl bg-[#00796B] text-white text-sm font-semibold hover:bg-[#006357] cursor-pointer disabled:opacity-50"
             >
               Guardar cita en agenda centralizada
             </button>
@@ -386,13 +639,24 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
 
       {activeTab === 'checkin' && (
         <div className="space-y-6">
-          <div>
-            <h1 className="font-display text-2xl font-bold text-[#102026]">
-              Confirmación, check-in y pagos en mostrador
-            </h1>
-            <p className="mt-1 text-sm text-[#52676F]">
-              Envía recordatorios a clientes, registra llegadas y cobra consultas pendientes en recepción.
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div>
+              <h1 className="font-display text-2xl font-bold text-[#102026]">
+                Confirmación, check-in y pagos en mostrador
+              </h1>
+              <p className="mt-1 text-sm text-[#52676F]">
+                Envía recordatorios, registra llegadas y cobra consultas pendientes de la clínica.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs text-[#3B5158] cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={checkInOnlySelectedDate}
+                onChange={(e) => setCheckInOnlySelectedDate(e.target.checked)}
+                className="accent-[#00796B]"
+              />
+              <span>Solo fecha {formatShortDate(filterDate || todayISO())}</span>
+            </label>
           </div>
 
           {pendingCheckIn.length === 0 ? (
@@ -475,6 +739,55 @@ export function ReceptionDashboard({ onLogout }: ReceptionDashboardProps) {
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Reschedule Modal */}
+      {rescheduleApt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#102026]/45 backdrop-blur-xs p-4"
+          onClick={() => setRescheduleApt(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!resTime) return setResError('Selecciona una hora disponible.');
+              const res = rescheduleAppointment(rescheduleApt.id, resDate, resTime);
+              if (!res.ok) return setResError(res.error || 'Horario no disponible.');
+              setRescheduleApt(null);
+            }}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-[#E2EBE8] space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="font-display text-base font-bold text-[#102026]">
+              Reagendar — {rescheduleApt.petName}
+            </h3>
+            {resError && <p className="text-xs text-[#DC2626]">{resError}</p>}
+            <input type="date" value={resDate} onChange={(e) => { setResDate(e.target.value); setResTime(''); }} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums" />
+            <div className="flex flex-wrap gap-2">
+              {rescheduleSlots.length === 0 ? (
+                <p className="text-xs text-[#B45309]">Sin horario laboral en esta fecha.</p>
+              ) : (
+                rescheduleSlots.map((slot) => (
+                  <button
+                    key={slot.time}
+                    type="button"
+                    disabled={!slot.available}
+                    onClick={() => setResTime(slot.time)}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-mono tabular-nums ${
+                      !slot.available ? 'bg-[#EDF2F0] text-[#94A8A2] line-through cursor-not-allowed' : resTime === slot.time ? 'bg-[#00796B] text-white border-[#00796B] cursor-pointer' : 'bg-white border-[#DCE7E3] cursor-pointer'
+                    }`}
+                  >
+                    {slot.time}
+                  </button>
+                ))
+              )}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setRescheduleApt(null)} className="px-4 py-2 rounded-xl border border-[#DCE7E3] text-sm cursor-pointer">Cancelar</button>
+              <button type="submit" disabled={!resTime} className="px-4 py-2 rounded-xl bg-[#00796B] text-white text-sm font-semibold cursor-pointer disabled:opacity-50">Guardar</button>
+            </div>
+          </form>
         </div>
       )}
     </AppShell>

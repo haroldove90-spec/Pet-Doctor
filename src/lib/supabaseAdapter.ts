@@ -1,7 +1,7 @@
 /**
  * Adaptador opcional para Supabase.
  * Lee las variables VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY del entorno.
- * Cuando Supabase está configurado, ejecuta la eliminación real de registros en las tablas del portal.
+ * Cuando Supabase está configurado, habilita borrado de registros, lectura y sincronización.
  */
 
 const SUPABASE_TABLES = [
@@ -18,10 +18,17 @@ const SUPABASE_TABLES = [
   'plans',
 ] as const;
 
-export function isSupabaseConfigured(): boolean {
+export type SupabaseTable = (typeof SUPABASE_TABLES)[number];
+
+function getSupabaseConfig(): { baseUrl: string; key: string } | null {
   const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
   const key = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
-  return Boolean(url && key && url.startsWith('http'));
+  if (!url || !key || !url.startsWith('http')) return null;
+  return { baseUrl: url.replace(/\/$/, ''), key };
+}
+
+export function isSupabaseConfigured(): boolean {
+  return getSupabaseConfig() !== null;
 }
 
 export interface SupabaseClearResult {
@@ -31,30 +38,27 @@ export interface SupabaseClearResult {
 }
 
 export async function clearSupabaseRecordsIfConfigured(): Promise<SupabaseClearResult> {
-  const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-  const key = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
-
-  if (!url || !key || !url.startsWith('http')) {
+  const cfg = getSupabaseConfig();
+  if (!cfg) {
     return { configured: false, clearedTables: [], errors: [] };
   }
 
-  const baseUrl = url.replace(/\/$/, '');
   const clearedTables: string[] = [];
   const errors: string[] = [];
 
   for (const table of SUPABASE_TABLES) {
     try {
-      const response = await fetch(`${baseUrl}/rest/v1/${table}?id=not.is.null`, {
+      const response = await fetch(`${cfg.baseUrl}/rest/v1/${table}?id=not.is.null`, {
         method: 'DELETE',
         headers: {
-          apikey: key,
-          Authorization: `Bearer ${key}`,
+          apikey: cfg.key,
+          Authorization: `Bearer ${cfg.key}`,
           Prefer: 'return=minimal',
         },
       });
-      if (response.ok || response.status === 404) {
-        if (response.ok) clearedTables.push(table);
-      } else {
+      if (response.ok) {
+        clearedTables.push(table);
+      } else if (response.status !== 404) {
         errors.push(`${table}: HTTP ${response.status}`);
       }
     } catch (err) {
@@ -67,4 +71,62 @@ export async function clearSupabaseRecordsIfConfigured(): Promise<SupabaseClearR
     clearedTables,
     errors,
   };
+}
+
+export async function fetchSupabaseTable<T>(table: SupabaseTable): Promise<T[] | null> {
+  const cfg = getSupabaseConfig();
+  if (!cfg) return null;
+  try {
+    const response = await fetch(`${cfg.baseUrl}/rest/v1/${table}?select=*`, {
+      headers: {
+        apikey: cfg.key,
+        Authorization: `Bearer ${cfg.key}`,
+      },
+    });
+    if (!response.ok) return null;
+    return (await response.json()) as T[];
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertSupabaseRecord<T extends { id: string }>(
+  table: SupabaseTable,
+  record: T
+): Promise<boolean> {
+  const cfg = getSupabaseConfig();
+  if (!cfg) return false;
+  try {
+    const response = await fetch(`${cfg.baseUrl}/rest/v1/${table}`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.key,
+        Authorization: `Bearer ${cfg.key}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify(record),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteSupabaseRecord(table: SupabaseTable, id: string): Promise<boolean> {
+  const cfg = getSupabaseConfig();
+  if (!cfg) return false;
+  try {
+    const response = await fetch(`${cfg.baseUrl}/rest/v1/${table}?id=eq.${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: {
+        apikey: cfg.key,
+        Authorization: `Bearer ${cfg.key}`,
+        Prefer: 'return=minimal',
+      },
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
 }

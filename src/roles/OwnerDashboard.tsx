@@ -3,15 +3,18 @@ import {
   Bell,
   Calendar,
   FileText,
+  Flag,
   MapPin,
   MessageCircle,
   PawPrint,
+  Pencil,
   Phone,
   Plus,
   Search,
   Star,
   Syringe,
   Trash2,
+  Upload,
   Video,
   X,
 } from 'lucide-react';
@@ -22,8 +25,10 @@ import { EmptyState } from '../components/EmptyState';
 import {
   formatCurrency,
   formatShortDate,
+  getAvailableTimeSlots,
   MODALITY_LABELS,
   PAYMENT_LABELS,
+  readFileAsDataUrl,
   STATUS_LABELS,
   todayISO,
 } from '../components/labels';
@@ -37,17 +42,18 @@ interface OwnerDashboardProps {
   onLogout: () => void;
 }
 
-const TIME_SLOTS = ['09:00', '10:00', '10:30', '11:30', '12:30', '13:30', '15:30', '16:30', '17:30'];
-
 export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
   const {
     state,
     addPet,
+    updatePet,
     deletePet,
     addVaccineToPet,
     createAppointment,
     updateAppointmentStatus,
+    rescheduleAppointment,
     addReview,
+    reportReview,
     updateOwnerChannels,
     markReminderRead,
     recordVetView,
@@ -68,26 +74,39 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
   const [bookingServiceIdx, setBookingServiceIdx] = useState(0);
   const [bookingPetId, setBookingPetId] = useState('');
   const [bookingDate, setBookingDate] = useState(todayISO());
-  const [bookingTime, setBookingTime] = useState('10:00');
+  const [bookingTime, setBookingTime] = useState('');
   const [bookingModality, setBookingModality] = useState<Modality>('clinic');
   const [bookingPayment, setBookingPayment] = useState<PaymentMethod>('online');
   const [bookingNotes, setBookingNotes] = useState('');
   const [bookingError, setBookingError] = useState('');
 
-  // Pet registration modal
+  // Pet create / edit modal
   const [showPetForm, setShowPetForm] = useState(false);
+  const [editingPet, setEditingPet] = useState<Pet | null>(null);
   const [petName, setPetName] = useState('');
   const [petSpecies, setPetSpecies] = useState<Pet['species']>('Perro');
   const [petBreed, setPetBreed] = useState('');
   const [petAge, setPetAge] = useState('1');
   const [petWeight, setPetWeight] = useState('5');
   const [petAllergies, setPetAllergies] = useState('');
+  const [petMicrochip, setPetMicrochip] = useState('');
+  const [petPhotoUrl, setPetPhotoUrl] = useState('');
 
   // Quick vaccine modal
   const [vaccinePet, setVaccinePet] = useState<Pet | null>(null);
   const [vacName, setVacName] = useState('');
   const [vacNextDate, setVacNextDate] = useState('');
   const [vacBatch, setVacBatch] = useState('');
+
+  // Reschedule modal
+  const [rescheduleApt, setRescheduleApt] = useState<Appointment | null>(null);
+  const [resDate, setResDate] = useState(todayISO());
+  const [resTime, setResTime] = useState('');
+  const [resError, setResError] = useState('');
+
+  // Report review modal
+  const [reportingReviewId, setReportingReviewId] = useState<string | null>(null);
+  const [reportReason, setReportReason] = useState('');
 
   // Prescription, Chat/Video, Review modals
   const [openPrescription, setOpenPrescription] = useState<MedicalRecord | null>(null);
@@ -104,10 +123,14 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
     phone: '',
     city: 'Ciudad de México',
     preferredChannels: { push: true, whatsapp: true, email: true },
+    blocked: false,
   };
 
   const myPets = state.pets.filter((p) => !state.activeOwnerId || p.ownerId === ownerId || state.owners.length === 0);
+  const myPetIds = useMemo(() => new Set(myPets.map((p) => p.id)), [myPets]);
   const myAppointments = state.appointments.filter((a) => !state.activeOwnerId || a.ownerId === ownerId || state.owners.length === 0);
+  const myRecords = state.medicalRecords.filter((r) => myPetIds.has(r.petId));
+  const pendingReviewApts = myAppointments.filter((a) => a.status === 'completed' && !a.hasReview);
   const myReminders = state.reminders.filter((r) => !state.activeOwnerId || r.ownerId === ownerId || state.owners.length === 0);
   const unreadReminders = myReminders.filter((r) => !r.read).length;
 
@@ -129,11 +152,24 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
     });
   }, [state.vets, onlyEmergency, onlyToday, minRating, selectedSpec, maxPrice, query]);
 
+  const bookingSlots = useMemo(() => {
+    if (!selectedVet) return [];
+    const dur = selectedVet.services[bookingServiceIdx]?.durationMin || selectedVet.consultationDurationMin || 30;
+    return getAvailableTimeSlots(selectedVet, state.appointments, bookingDate, dur);
+  }, [selectedVet, bookingServiceIdx, bookingDate, state.appointments]);
+
+  const rescheduleSlots = useMemo(() => {
+    if (!rescheduleApt) return [];
+    const vet = state.vets.find((v) => v.id === rescheduleApt.vetId);
+    if (!vet) return [];
+    return getAvailableTimeSlots(vet, state.appointments, resDate, rescheduleApt.durationMin || 30, rescheduleApt.id);
+  }, [rescheduleApt, resDate, state.vets, state.appointments]);
+
   const navItems: NavItem[] = [
     { id: 'search', label: 'Buscar veterinarios', shortLabel: 'Buscar', icon: Search },
     { id: 'pets', label: 'Mis mascotas', shortLabel: 'Mascotas', icon: PawPrint },
     { id: 'appointments', label: 'Citas y avisos', shortLabel: 'Citas', icon: Calendar, badge: unreadReminders },
-    { id: 'history', label: 'Recetas y reseñas', shortLabel: 'Historial', icon: FileText },
+    { id: 'history', label: 'Recetas y reseñas', shortLabel: 'Historial', icon: FileText, badge: pendingReviewApts.length },
   ];
 
   const openVetProfile = (vet: VetProfile) => {
@@ -142,15 +178,26 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
     setBookingServiceIdx(0);
     setBookingPetId(myPets[0]?.id || '');
     setBookingModality(vet.services[0]?.modality[0] || 'clinic');
+    const slots = getAvailableTimeSlots(vet, state.appointments, bookingDate, vet.services[0]?.durationMin || 30);
+    const firstFree = slots.find((s) => s.available)?.time || '';
+    setBookingTime(firstFree);
     setBookingError('');
   };
 
   const handleBook = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedVet) return;
+    if (currentOwner.blocked) {
+      setBookingError('Tu cuenta está bloqueada temporalmente por administración. No es posible agendar citas.');
+      return;
+    }
     const pet = myPets.find((p) => p.id === bookingPetId);
     if (!pet) {
       setBookingError('Primero registra y selecciona una mascota.');
+      return;
+    }
+    if (!bookingTime) {
+      setBookingError('Selecciona un horario disponible para tu cita.');
       return;
     }
     const srv = selectedVet.services[bookingServiceIdx] || selectedVet.services[0];
@@ -190,26 +237,71 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
     setActiveTab('appointments');
   };
 
+  const openCreatePet = () => {
+    setEditingPet(null);
+    setPetName('');
+    setPetSpecies('Perro');
+    setPetBreed('');
+    setPetAge('1');
+    setPetWeight('5');
+    setPetAllergies('');
+    setPetMicrochip('');
+    setPetPhotoUrl('');
+    setShowPetForm(true);
+  };
+
+  const openEditPet = (pet: Pet) => {
+    setEditingPet(pet);
+    setPetName(pet.name);
+    setPetSpecies(pet.species);
+    setPetBreed(pet.breed);
+    setPetAge(String(pet.ageYears));
+    setPetWeight(String(pet.weightKg));
+    setPetAllergies(pet.allergies);
+    setPetMicrochip(pet.microchip || '');
+    setPetPhotoUrl(pet.photoUrl || '');
+    setShowPetForm(true);
+  };
+
   const handleSavePet = (e: React.FormEvent) => {
     e.preventDefault();
     if (!petName.trim()) return;
-    addPet({
-      ownerId: currentOwner.id,
-      ownerName: currentOwner.name,
-      ownerPhone: currentOwner.phone,
-      name: petName.trim(),
-      species: petSpecies,
-      breed: petBreed.trim() || 'Mestizo',
-      ageYears: Math.max(0, Number(petAge) || 0),
-      weightKg: Math.max(0.1, Number(petWeight) || 1),
-      allergies: petAllergies.trim() || 'Ninguna conocida',
-      photoUrl: '',
-      vaccines: [],
-    });
-    setPetName('');
-    setPetBreed('');
-    setPetAllergies('');
+    if (editingPet) {
+      updatePet(editingPet.id, {
+        name: petName.trim(),
+        species: petSpecies,
+        breed: petBreed.trim() || 'Mestizo',
+        ageYears: Math.max(0, Number(petAge) || 0),
+        weightKg: Math.max(0.1, Number(petWeight) || 1),
+        allergies: petAllergies.trim() || 'Ninguna conocida',
+        microchip: petMicrochip.trim() || undefined,
+        photoUrl: petPhotoUrl,
+      });
+    } else {
+      addPet({
+        ownerId: currentOwner.id,
+        ownerName: currentOwner.name,
+        ownerPhone: currentOwner.phone,
+        name: petName.trim(),
+        species: petSpecies,
+        breed: petBreed.trim() || 'Mestizo',
+        ageYears: Math.max(0, Number(petAge) || 0),
+        weightKg: Math.max(0.1, Number(petWeight) || 1),
+        allergies: petAllergies.trim() || 'Ninguna conocida',
+        microchip: petMicrochip.trim() || undefined,
+        photoUrl: petPhotoUrl,
+        vaccines: [],
+      });
+    }
     setShowPetForm(false);
+    setEditingPet(null);
+  };
+
+  const handlePetPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const dataUrl = await readFileAsDataUrl(file);
+    setPetPhotoUrl(dataUrl);
   };
 
   const handleAddVaccine = (e: React.FormEvent) => {
@@ -221,12 +313,25 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
       nextDueDate: vacNextDate || todayISO(),
       vetName: 'Registro del propietario',
       batch: vacBatch.trim() || 'S/L',
-      status: 'applied',
     });
     setVaccinePet(null);
     setVacName('');
     setVacNextDate('');
     setVacBatch('');
+  };
+
+  const handleConfirmReschedule = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rescheduleApt || !resTime) {
+      setResError('Selecciona una nueva hora disponible.');
+      return;
+    }
+    const res = rescheduleAppointment(rescheduleApt.id, resDate, resTime);
+    if (!res.ok) {
+      setResError(res.error || 'No se pudo reagendar.');
+      return;
+    }
+    setRescheduleApt(null);
   };
 
   const handleSubmitReview = (e: React.FormEvent) => {
@@ -246,6 +351,10 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
     setReviewRating(5);
   };
 
+  const activeVetLive = selectedVet
+    ? state.vets.find((v) => v.id === selectedVet.id) || selectedVet
+    : null;
+
   return (
     <AppShell
       role="owner"
@@ -254,6 +363,15 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
       onTabChange={setActiveTab}
       onLogout={onLogout}
     >
+      {currentOwner.blocked && (
+        <div className="mb-5 rounded-xl bg-[#FEF2F2] border border-[#F5C6C6] px-4 py-3 text-sm text-[#DC2626] flex items-center gap-2.5">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>
+            Tu cuenta se encuentra temporalmente restringida por administración. No es posible agendar nuevas citas.
+          </span>
+        </div>
+      )}
+
       {activeTab === 'search' && (
         <div className="space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -282,7 +400,6 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
             </button>
           </div>
 
-          {/* Search & Filters */}
           <div className="rounded-2xl bg-white border border-[#E2EBE8] p-4 sm:p-5 space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
               <div className="md:col-span-5 relative">
@@ -478,12 +595,12 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
                 Mis mascotas y cartilla digital
               </h1>
               <p className="mt-1 text-sm text-[#52676F]">
-                Administra perfiles, peso, alergias y calendario de vacunas de tus compañeros.
+                Administra perfiles, foto, microchip, peso, alergias y calendario de vacunas.
               </p>
             </div>
             <button
               type="button"
-              onClick={() => setShowPetForm(true)}
+              onClick={openCreatePet}
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl bg-[#00796B] text-white text-sm font-semibold hover:bg-[#006357] cursor-pointer shrink-0"
             >
               <Plus className="w-4 h-4" />
@@ -497,7 +614,7 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
               title="Aún no tienes mascotas registradas"
               description="Da de alta a tu perro, gato o mascota exótica para agendar citas y llevar su cartilla de vacunación digital."
               actionLabel="Registrar primera mascota"
-              onAction={() => setShowPetForm(true)}
+              onAction={openCreatePet}
             />
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -518,17 +635,28 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
                         </p>
                         <p className="text-xs text-[#3B5158] mt-1 tabular-nums">
                           {pet.ageYears} años · {pet.weightKg} kg
+                          {pet.microchip ? ` · Chip ${pet.microchip}` : ''}
                         </p>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => deletePet(pet.id)}
-                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#60757D] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
-                      aria-label={`Eliminar ${pet.name}`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditPet(pet)}
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#52676F] hover:text-[#00796B] hover:bg-[#EFFAF8] cursor-pointer"
+                        aria-label={`Editar ${pet.name}`}
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deletePet(pet.id)}
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#60757D] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                        aria-label={`Eliminar ${pet.name}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
                   <p className="text-xs text-[#52676F]">
@@ -596,7 +724,7 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
               Mis citas y recordatorios
             </h1>
             <p className="mt-1 text-sm text-[#52676F]">
-              Consulta el estado de tus reservas, inicia chat o videoconsulta y configura tus alertas.
+              Reagenda o cancela reservas, inicia chat o videoconsulta y configura tus alertas.
             </p>
           </div>
 
@@ -652,7 +780,21 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-[#0284C7] text-white text-xs font-semibold hover:bg-[#0369A1] cursor-pointer"
                           >
                             <Video className="w-3.5 h-3.5" />
-                            Entrar a videoconsulta
+                            Videoconsulta
+                          </button>
+                        )}
+                        {apt.status !== 'completed' && apt.status !== 'cancelled' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRescheduleApt(apt);
+                              setResDate(apt.date);
+                              setResTime('');
+                              setResError('');
+                            }}
+                            className="px-3 py-1.5 min-h-[36px] rounded-lg border border-[#DCE7E3] text-xs font-medium text-[#3B5158] hover:text-[#102026] cursor-pointer"
+                          >
+                            Reagendar
                           </button>
                         )}
                         {apt.status === 'completed' && !apt.hasReview && (
@@ -748,19 +890,46 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
               Historial clínico, recetas y reseñas
             </h1>
             <p className="mt-1 text-sm text-[#52676F]">
-              Consulta diagnósticos, descarga tus recetas digitales en PDF y califica consultas concluidas.
+              Consulta diagnósticos y recetas emitidas para tus mascotas y califica tus consultas concluidas.
             </p>
           </div>
 
-          {state.medicalRecords.length === 0 ? (
+          {pendingReviewApts.length > 0 && (
+            <div className="rounded-2xl bg-[#EFFAF8] border border-[#BFE3DB] p-5 space-y-3">
+              <h2 className="font-display text-sm font-bold text-[#00796B]">
+                Consultas pendientes de calificar
+              </h2>
+              <div className="divide-y divide-[#D5ECE6]">
+                {pendingReviewApts.map((apt) => (
+                  <div key={apt.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-sm">
+                      <span className="font-semibold text-[#102026]">{apt.vetName}</span>
+                      <span aria-hidden="true" className="mx-2 text-[#9CC9BE]">·</span>
+                      <span className="text-[#3B5158]">{apt.petName} ({formatShortDate(apt.date)})</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setReviewApt(apt)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#00796B] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <Star className="w-3.5 h-3.5" />
+                      Dejar reseña
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {myRecords.length === 0 ? (
             <EmptyState
               icon={<FileText className="w-8 h-8" />}
-              title="Sin recetas o diagnósticos registrados"
+              title="Sin recetas o diagnósticos para tus mascotas"
               description="Cuando el médico veterinario concluya una consulta y emita la receta digital, aparecerá aquí lista para descargar en PDF."
             />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {state.medicalRecords.map((rec) => (
+              {myRecords.map((rec) => (
                 <div key={rec.id} className="rounded-2xl bg-white border border-[#E2EBE8] p-5 space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div>
@@ -772,12 +941,12 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
                       </p>
                     </div>
                     <span className="font-mono text-xs tabular-nums text-[#52676F]">
-                      {rec.weightKg} kg
+                      {rec.id}
                     </span>
                   </div>
                   <p className="text-sm text-[#3B5158]">{rec.diagnosis}</p>
                   <p className="text-xs text-[#52676F]">
-                    {rec.prescription.length} medicamento(s) prescrito(s)
+                    {rec.weightKg} kg · {rec.prescription.length} medicamento(s) prescrito(s)
                   </p>
                   <div className="pt-2 border-t border-[#EEF3F1] flex items-center justify-between">
                     <span className="text-xs text-[#60757D]">Céd. {rec.licenseNumber}</span>
@@ -797,7 +966,7 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
       )}
 
       {/* Vet Profile & Online Booking Modal */}
-      {selectedVet && (
+      {activeVetLive && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#102026]/50 backdrop-blur-xs p-3 sm:p-5 overflow-y-auto"
           onClick={() => setSelectedVet(null)}
@@ -808,8 +977,8 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
           >
             <div className="relative h-36 sm:h-44 w-full bg-[#EAF2EF] shrink-0">
               <SafeImage
-                src={selectedVet.clinicPhotoUrl}
-                alt={selectedVet.clinicName}
+                src={activeVetLive.clinicPhotoUrl}
+                alt={activeVetLive.clinicName}
                 kind="clinic"
                 className="w-full h-full"
               />
@@ -826,37 +995,37 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
             <div className="overflow-y-auto p-5 sm:p-6 space-y-6">
               <div className="flex items-start gap-4">
                 <SafeImage
-                  src={selectedVet.photoUrl}
-                  alt={selectedVet.name}
+                  src={activeVetLive.photoUrl}
+                  alt={activeVetLive.name}
                   kind="vet"
                   className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl shrink-0"
                 />
                 <div className="min-w-0">
-                  <h2 className="font-display text-xl font-bold text-[#102026]">{selectedVet.name}</h2>
-                  <p className="text-sm text-[#3B5158]">{selectedVet.clinicName}</p>
+                  <h2 className="font-display text-xl font-bold text-[#102026]">{activeVetLive.name}</h2>
+                  <p className="text-sm text-[#3B5158]">{activeVetLive.clinicName}</p>
                   <p className="text-xs text-[#52676F] mt-1 tabular-nums">
-                    Cédula verificada: {selectedVet.licenseNumber} · Calificación {selectedVet.rating.toFixed(1)} ({selectedVet.reviewsCount} reseñas)
+                    Cédula verificada: {activeVetLive.licenseNumber} · Calificación {activeVetLive.rating.toFixed(1)} ({activeVetLive.reviewsCount} reseñas)
                   </p>
-                  <p className="text-xs text-[#52676F] mt-0.5">{selectedVet.address}</p>
+                  <p className="text-xs text-[#52676F] mt-0.5">{activeVetLive.address}</p>
                 </div>
               </div>
 
-              <p className="text-sm text-[#3B5158] leading-relaxed">{selectedVet.bio}</p>
+              <p className="text-sm text-[#3B5158] leading-relaxed">{activeVetLive.bio}</p>
 
-              {selectedVet.is24Hours && (
+              {activeVetLive.is24Hours && (
                 <div className="rounded-xl bg-[#FEF2F2] border border-[#F5C6C6] px-4 py-3 flex items-center justify-between gap-3 text-sm text-[#DC2626]">
                   <span className="font-semibold">Atención de urgencias 24 horas disponible</span>
                   <a
-                    href={`tel:${selectedVet.emergencyPhone}`}
+                    href={`tel:${activeVetLive.emergencyPhone}`}
                     className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold underline shrink-0"
                   >
                     <Phone className="w-3.5 h-3.5" />
-                    {selectedVet.emergencyPhone}
+                    {activeVetLive.emergencyPhone}
                   </a>
                 </div>
               )}
 
-              {/* Booking Form */}
+              {/* Booking Form with Real Dynamic Availability */}
               <form onSubmit={handleBook} className="rounded-2xl bg-[#F6F9F8] border border-[#E2EBE8] p-4 sm:p-5 space-y-4">
                 <h3 className="font-display text-base font-bold text-[#102026]">Agendar cita en línea</h3>
 
@@ -874,14 +1043,15 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
                       onChange={(e) => {
                         const idx = Number(e.target.value);
                         setBookingServiceIdx(idx);
-                        const m = selectedVet.services[idx]?.modality[0];
+                        const m = activeVetLive.services[idx]?.modality[0];
                         if (m) setBookingModality(m);
+                        setBookingTime('');
                       }}
                       className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm bg-white"
                     >
-                      {selectedVet.services.map((s, i) => (
+                      {activeVetLive.services.map((s, i) => (
                         <option key={s.id} value={i}>
-                          {s.name} — {formatCurrency(s.price)}
+                          {s.name} — {formatCurrency(s.price)} ({s.durationMin} min)
                         </option>
                       ))}
                     </select>
@@ -909,24 +1079,12 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
                       type="date"
                       value={bookingDate}
                       min={todayISO()}
-                      onChange={(e) => setBookingDate(e.target.value)}
+                      onChange={(e) => {
+                        setBookingDate(e.target.value);
+                        setBookingTime('');
+                      }}
                       className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm bg-white tabular-nums"
                     />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-[#52676F] mb-1">Horario</label>
-                    <select
-                      value={bookingTime}
-                      onChange={(e) => setBookingTime(e.target.value)}
-                      className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm bg-white tabular-nums"
-                    >
-                      {TIME_SLOTS.map((t) => (
-                        <option key={t} value={t}>
-                          {t} hrs
-                        </option>
-                      ))}
-                    </select>
                   </div>
 
                   <div>
@@ -936,14 +1094,58 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
                       onChange={(e) => setBookingModality(e.target.value as Modality)}
                       className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm bg-white"
                     >
-                      {(selectedVet.services[bookingServiceIdx]?.modality || ['clinic']).map((m) => (
+                      {(activeVetLive.services[bookingServiceIdx]?.modality || ['clinic']).map((m) => (
                         <option key={m} value={m}>
                           {MODALITY_LABELS[m]}
                         </option>
                       ))}
                     </select>
                   </div>
+                </div>
 
+                {/* Interactive slot grid */}
+                <div>
+                  <label className="block text-xs font-medium text-[#52676F] mb-2">
+                    Horarios disponibles para {formatShortDate(bookingDate)}
+                  </label>
+                  {bookingSlots.length === 0 ? (
+                    <p className="text-xs text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-3 py-2">
+                      La clínica no tiene consulta programada para este día. Elige otra fecha.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {bookingSlots.map((slot) => (
+                        <button
+                          key={slot.time}
+                          type="button"
+                          disabled={!slot.available}
+                          onClick={() => {
+                            setBookingTime(slot.time);
+                            setBookingError('');
+                          }}
+                          title={
+                            slot.available
+                              ? 'Horario disponible'
+                              : slot.reason === 'blocked'
+                              ? 'Horario bloqueado por el médico'
+                              : 'Horario ocupado'
+                          }
+                          className={`px-3 py-1.5 min-h-[36px] rounded-lg border text-xs font-mono tabular-nums transition-colors ${
+                            !slot.available
+                              ? 'border-[#E2EBE8] bg-[#EDF2F0] text-[#94A8A2] line-through cursor-not-allowed'
+                              : bookingTime === slot.time
+                              ? 'bg-[#00796B] text-white border-[#00796B] font-semibold cursor-pointer'
+                              : 'bg-white text-[#102026] border-[#DCE7E3] hover:border-[#00796B] cursor-pointer'
+                          }`}
+                        >
+                          {slot.time}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-[#52676F] mb-1">Método de pago</label>
                     <select
@@ -956,42 +1158,55 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
                       <option value="clinic_cash">Efectivo en clínica</option>
                     </select>
                   </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-[#52676F] mb-1">Motivo o notas (opcional)</label>
-                  <input
-                    type="text"
-                    value={bookingNotes}
-                    onChange={(e) => setBookingNotes(e.target.value)}
-                    placeholder="Ej. Control anual, síntomas recientes..."
-                    className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm bg-white"
-                  />
+                  <div>
+                    <label className="block text-xs font-medium text-[#52676F] mb-1">Motivo o notas (opcional)</label>
+                    <input
+                      type="text"
+                      value={bookingNotes}
+                      onChange={(e) => setBookingNotes(e.target.value)}
+                      placeholder="Ej. Control anual, síntomas recientes..."
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm bg-white"
+                    />
+                  </div>
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full min-h-[44px] rounded-xl bg-[#00796B] text-white text-sm font-semibold hover:bg-[#006357] cursor-pointer"
+                  disabled={currentOwner.blocked || !bookingTime}
+                  className="w-full min-h-[44px] rounded-xl bg-[#00796B] text-white text-sm font-semibold hover:bg-[#006357] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  Confirmar reserva
+                  {currentOwner.blocked ? 'Cuenta restringida' : 'Confirmar reserva'}
                 </button>
               </form>
 
-              {/* Verified Reviews */}
+              {/* Verified Reviews with Report button */}
               <div className="space-y-3">
                 <h3 className="font-display text-base font-bold text-[#102026]">Reseñas verificadas</h3>
-                {state.reviews.filter((r) => r.vetId === selectedVet.id && r.status === 'published').length === 0 ? (
+                {state.reviews.filter((r) => r.vetId === activeVetLive.id && r.status === 'published').length === 0 ? (
                   <p className="text-xs text-[#52676F]">Aún no hay reseñas publicadas para este especialista.</p>
                 ) : (
                   state.reviews
-                    .filter((r) => r.vetId === selectedVet.id && r.status === 'published')
+                    .filter((r) => r.vetId === activeVetLive.id && r.status === 'published')
                     .map((rev) => (
                       <div key={rev.id} className="pb-3 border-b border-[#EEF3F1] last:border-b-0 space-y-1">
                         <div className="flex items-center justify-between text-xs">
                           <span className="font-semibold text-[#102026]">{rev.ownerName}</span>
-                          <span className="tabular-nums text-[#52676F]">
-                            {rev.rating}/5 · {formatShortDate(rev.date)}
-                          </span>
+                          <div className="flex items-center gap-3">
+                            <span className="tabular-nums text-[#52676F]">
+                              {rev.rating}/5 · {formatShortDate(rev.date)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReportingReviewId(rev.id);
+                                setReportReason('');
+                              }}
+                              className="inline-flex items-center gap-1 text-[11px] text-[#60757D] hover:text-[#DC2626] cursor-pointer"
+                            >
+                              <Flag className="w-3 h-3" />
+                              Reportar
+                            </button>
+                          </div>
                         </div>
                         <p className="text-sm text-[#3B5158]">{rev.comment}</p>
                         {rev.vetReply && (
@@ -1008,23 +1223,35 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
         </div>
       )}
 
-      {/* Add Pet Modal */}
+      {/* Create / Edit Pet Modal */}
       {showPetForm && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#102026]/45 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#102026]/45 backdrop-blur-xs p-4 overflow-y-auto"
           onClick={() => setShowPetForm(false)}
         >
           <form
             onSubmit={handleSavePet}
-            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-[#E2EBE8] space-y-3.5"
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-[#E2EBE8] space-y-3.5 my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-lg font-bold text-[#102026]">Registrar mascota</h3>
+              <h3 className="font-display text-lg font-bold text-[#102026]">
+                {editingPet ? `Editar a ${editingPet.name}` : 'Registrar mascota'}
+              </h3>
               <button type="button" onClick={() => setShowPetForm(false)} className="text-[#52676F] cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            <div className="flex items-center gap-4">
+              <SafeImage src={petPhotoUrl} alt={petName || 'Mascota'} kind="pet" className="w-16 h-16 rounded-2xl shrink-0" />
+              <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-[#DCE7E3] text-xs font-medium text-[#102026] hover:bg-[#F6F9F8] cursor-pointer">
+                <Upload className="w-3.5 h-3.5 text-[#00796B]" />
+                <span>Subir foto</span>
+                <input type="file" accept="image/*" onChange={handlePetPhotoUpload} className="hidden" />
+              </label>
+            </div>
+
             <div>
               <label className="block text-xs text-[#52676F] mb-1">Nombre</label>
               <input required value={petName} onChange={(e) => setPetName(e.target.value)} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm" />
@@ -1060,9 +1287,115 @@ export function OwnerDashboard({ onLogout }: OwnerDashboardProps) {
               <label className="block text-xs text-[#52676F] mb-1">Alergias o condiciones</label>
               <input value={petAllergies} onChange={(e) => setPetAllergies(e.target.value)} placeholder="Ninguna conocida" className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm" />
             </div>
+            <div>
+              <label className="block text-xs text-[#52676F] mb-1">Microchip (opcional)</label>
+              <input value={petMicrochip} onChange={(e) => setPetMicrochip(e.target.value)} className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm font-mono tabular-nums" />
+            </div>
             <button type="submit" className="w-full min-h-[42px] rounded-xl bg-[#00796B] text-white text-sm font-semibold hover:bg-[#006357] cursor-pointer">
-              Guardar mascota
+              {editingPet ? 'Guardar cambios' : 'Guardar mascota'}
             </button>
+          </form>
+        </div>
+      )}
+
+      {/* Reschedule Modal */}
+      {rescheduleApt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#102026]/45 backdrop-blur-xs p-4"
+          onClick={() => setRescheduleApt(null)}
+        >
+          <form
+            onSubmit={handleConfirmReschedule}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl border border-[#E2EBE8] space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="font-display text-base font-bold text-[#102026]">
+              Reagendar cita — {rescheduleApt.petName}
+            </h3>
+            {resError && <p className="text-xs text-[#DC2626]">{resError}</p>}
+            <div>
+              <label className="block text-xs text-[#52676F] mb-1">Nueva fecha</label>
+              <input
+                type="date"
+                min={todayISO()}
+                value={resDate}
+                onChange={(e) => {
+                  setResDate(e.target.value);
+                  setResTime('');
+                }}
+                className="w-full min-h-[40px] px-3 rounded-xl border border-[#DCE7E3] text-sm tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-[#52676F] mb-2">Horarios disponibles</label>
+              {rescheduleSlots.length === 0 ? (
+                <p className="text-xs text-[#B45309]">Sin consulta este día.</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {rescheduleSlots.map((slot) => (
+                    <button
+                      key={slot.time}
+                      type="button"
+                      disabled={!slot.available}
+                      onClick={() => setResTime(slot.time)}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-mono tabular-nums ${
+                        !slot.available
+                          ? 'bg-[#EDF2F0] text-[#94A8A2] line-through cursor-not-allowed'
+                          : resTime === slot.time
+                          ? 'bg-[#00796B] text-white border-[#00796B] cursor-pointer'
+                          : 'bg-white border-[#DCE7E3] cursor-pointer'
+                      }`}
+                    >
+                      {slot.time}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setRescheduleApt(null)} className="px-4 py-2 rounded-xl border border-[#DCE7E3] text-sm cursor-pointer">
+                Cancelar
+              </button>
+              <button type="submit" disabled={!resTime} className="px-4 py-2 rounded-xl bg-[#00796B] text-white text-sm font-semibold cursor-pointer disabled:opacity-50">
+                Guardar nuevo horario
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Report Review Modal */}
+      {reportingReviewId && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#102026]/45 backdrop-blur-xs p-4"
+          onClick={() => setReportingReviewId(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              reportReview(reportingReviewId, reportReason);
+              setReportingReviewId(null);
+            }}
+            className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl border border-[#E2EBE8] space-y-3.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="font-display text-base font-bold text-[#102026]">Reportar reseña</h3>
+            <textarea
+              required
+              rows={3}
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value)}
+              placeholder="Explica por qué esta reseña debe revisarse..."
+              className="w-full p-3 rounded-xl border border-[#DCE7E3] text-sm"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setReportingReviewId(null)} className="px-4 py-2 rounded-xl border border-[#DCE7E3] text-sm cursor-pointer">
+                Cancelar
+              </button>
+              <button type="submit" className="px-4 py-2 rounded-xl bg-[#DC2626] text-white text-sm font-semibold cursor-pointer">
+                Enviar reporte
+              </button>
+            </div>
           </form>
         </div>
       )}
